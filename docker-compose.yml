@@ -65,6 +65,24 @@ services:
       timeout: 10s
       retries: 60
 
+  # Lab tools (loader today, Sigma tooling later). Does not start with
+  # "docker compose up". Run on demand:  docker compose run --rm tools ...
+  tools:
+    build: ./tools
+    image: sode-lab-tools:0.1
+    profiles: ["tools"]
+    working_dir: /lab
+    volumes:
+      - .:/lab
+    environment:
+      - ES_URL=http://elasticsearch:9200
+      - ES_USER=elastic
+      - ES_PASSWORD=${ELASTIC_PASSWORD}
+      - PYTHONDONTWRITEBYTECODE=1
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+
 volumes:
   esdata:
   kibanadata:
