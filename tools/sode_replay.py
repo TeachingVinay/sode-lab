@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """
-sode-replay v0 - load a recorded Windows log dataset into the SODE lab.
+sode-replay v0.1 - load a recorded Windows log dataset into the SODE lab.
 
 What it does, in order:
   1. Reads a dataset file with one JSON event per line (the OTRF Security
-     Datasets format).
+     Datasets format). The file is read as a stream, in three passes
+     (measure the clock gap, find the time range, load). It is never
+     held in memory whole, so large recordings load on an ordinary laptop.
   2. Normalises each event to the Elastic Common Schema (ECS). The field
      names follow the same mapping that the Sigma "ecs_windows" pipeline
      uses, so converted Sigma rules look for fields that really exist.
@@ -19,10 +21,12 @@ It uses only the Python standard library, so there is nothing to install.
 
 Usage (from the sode-lab folder):
   docker compose run --rm tools python tools/sode_replay.py datasets/FILE.json
+  docker compose run --rm tools python tools/sode_replay.py datasets/FILE.json --name SHORT-NAME
 """
 
 import argparse
 import base64
+import collections
 import datetime as dt
 import ipaddress
 import json
@@ -32,8 +36,10 @@ import sys
 import urllib.error
 import urllib.request
 
+VERSION = "0.1"
 UTC = dt.timezone.utc
 NAMESPACE = "sode"
+BATCH_SIZE = 500
 
 # --------------------------------------------------------------------------
 # Field mapping (mirrors the pySigma "ecs_windows" pipeline)
@@ -172,6 +178,37 @@ ENVELOPE = {
     "host", "port", "tags", "type",
 }
 
+# Some recordings were shipped by the NXLog collector, which adds its own
+# record fields to every event. Several of them have the same names as real
+# event data (for example "AccountName" is the account the logging service
+# runs as, usually SYSTEM, not the user who did something). For those
+# recordings these fields go under winlog.*, the way Winlogbeat stores
+# them, and are kept away from user.name and the other ECS fields.
+NXLOG_MARKER = "SourceModuleType"
+NXLOG_RECORD_FIELDS = {
+    "AccountName": "winlog.user.name",
+    "Domain": "winlog.user.domain",
+    "UserID": "winlog.user.identifier",
+    "AccountType": "winlog.user.type",
+    "RecordNumber": "winlog.record_id",
+    "ExecutionProcessID": "winlog.process.pid",
+    "ThreadID": "winlog.process.thread.id",
+    "ProviderGuid": "winlog.provider_guid",
+    "ActivityID": "winlog.activity_id",
+    "Opcode": "winlog.opcode",
+    "Category": "winlog.task",
+    "Version": "winlog.version",
+}
+NXLOG_DROPPED_FIELDS = {
+    "SourceModuleName", "SourceModuleType", "Keywords", "OpcodeValue",
+    "SeverityValue", "ProcessID",
+}
+NXLOG_INT_TARGETS = {"winlog.process.pid", "winlog.process.thread.id"}
+
+# Channel names are stored with one spelling, whatever the recording used,
+# because Sigma rules compare them exactly.
+CHANNEL_SPELLING = {"security": "Security", "system": "System", "application": "Application"}
+
 INT_FIELDS = {"process.pid", "process.parent.pid", "source.port", "destination.port"}
 IP_FIELDS = {"source.ip", "destination.ip"}
 
@@ -281,33 +318,79 @@ def iso(t):
 # Timestamps
 # --------------------------------------------------------------------------
 
-def original_times(events):
-    """Work out the true UTC time of every event.
+def created_time(ev):
+    """The record's own creation time, as written by Windows (often local time)."""
+    return parse_time(ev.get("TimeCreated")) or parse_time(ev.get("EventTime"))
 
-    Sysmon events carry UtcTime, which is reliable. Other events (for example
-    the Security log) only carry TimeCreated, which in these datasets is local
-    time on a 12-hour clock. We measure the gap between UtcTime and
-    TimeCreated on the Sysmon events and apply it to the others."""
-    exact = []
-    gaps = []
-    for ev in events:
-        t = parse_time(ev.get("@timestamp")) or parse_time(ev.get("UtcTime"))
-        exact.append(t)
-        created = parse_time(ev.get("TimeCreated"))
-        if t is not None and created is not None and ev.get("UtcTime"):
-            gaps.append((t - created).total_seconds())
-    gap = dt.timedelta(seconds=round(statistics.median(gaps))) if gaps else dt.timedelta(0)
 
-    times = []
-    guessed = 0
-    for ev, t in zip(events, exact):
-        if t is None:
-            created = parse_time(ev.get("TimeCreated")) or parse_time(ev.get("EventTime"))
-            if created is not None:
-                t = created + gap
-                guessed += 1
-        times.append(t)
-    return times, gap, guessed
+def snap_gap(seconds):
+    """Clock offsets are whole quarter-hours. If the measured gap is within
+    two seconds of one, use that; otherwise keep it to the nearest second."""
+    quarter = round(seconds / 900.0) * 900
+    if abs(seconds - quarter) <= 2:
+        return dt.timedelta(seconds=quarter)
+    return dt.timedelta(seconds=round(seconds))
+
+
+def event_time(ev, gap):
+    """Work out the true UTC time of one event. Returns (time, how).
+
+    Sysmon events carry UtcTime, which is exact. Other events (for example
+    the Security log) only carry the record's creation time, which in these
+    datasets is local time. The gap between the two is measured on the
+    Sysmon events (see scan) and applied to the others. If neither is
+    possible, the collector's own timestamp is used."""
+    exact = parse_time(ev.get("UtcTime"))
+    if exact is not None:
+        return exact, "exact"
+    created = created_time(ev)
+    if created is not None and gap is not None:
+        return created + gap, "estimated"
+    stamped = parse_time(ev.get("@timestamp"))
+    if stamped is not None:
+        return stamped, "collector"
+    if created is not None:
+        return created, "estimated"
+    return None, "none"
+
+
+def read_events(path):
+    """Yield one event (a dict) per line of the file. Lines that are not
+    valid JSON objects are yielded as None so the caller can count them."""
+    with open(path, "r", encoding="utf-8-sig") as handle:
+        for line in handle:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                yield None
+                continue
+            yield obj if isinstance(obj, dict) else None
+
+
+def scan(path):
+    """First pass over the file: count the events and measure the time gap.
+    Returns (number of events, unreadable lines, gap or None)."""
+    count = 0
+    bad = 0
+    gaps = collections.Counter()
+    for ev in read_events(path):
+        if ev is None:
+            bad += 1
+            continue
+        count += 1
+        exact = parse_time(ev.get("UtcTime"))
+        if exact is None:
+            continue
+        created = created_time(ev)
+        if created is not None:
+            gaps[round((exact - created).total_seconds())] += 1
+    gap = None
+    if gaps:
+        gap = snap_gap(statistics.median(gaps.elements()))
+    return count, bad, gap
 
 
 # --------------------------------------------------------------------------
@@ -316,7 +399,9 @@ def original_times(events):
 
 def normalise(ev, dataset):
     channel = str(ev.get("Channel") or "")
+    channel = CHANNEL_SPELLING.get(channel.lower(), channel)
     code = str(ev.get("EventID")) if ev.get("EventID") is not None else ""
+    nxlog = NXLOG_MARKER in ev
     host = ev.get("Hostname") or ev.get("Computer") or ev.get("host") or "unknown"
     if isinstance(host, dict):
         host = host.get("name") or "unknown"
@@ -365,12 +450,35 @@ def normalise(ev, dataset):
     elif channel.lower() == "windows powershell":
         extra = POWERSHELL_CLASSIC_MAP
 
+    if nxlog:
+        severity = str(ev.get("Severity") or "").lower()
+        if severity:
+            put(doc, "log.level", severity)
+        outcome = str(ev.get("EventType") or "").upper()
+        if outcome == "AUDIT_SUCCESS":
+            put(doc, "event.outcome", "success")
+        elif outcome == "AUDIT_FAILURE":
+            put(doc, "event.outcome", "failure")
+
     for key, value in ev.items():
         if key in ENVELOPE or value is None or isinstance(value, (dict, list)):
             continue
         text = str(value)
         if text == "":
             continue
+
+        if nxlog:
+            if key in NXLOG_DROPPED_FIELDS or key in ("Severity", "EventType"):
+                continue
+            record_field = NXLOG_RECORD_FIELDS.get(key)
+            if record_field:
+                if record_field in NXLOG_INT_TARGETS:
+                    number = to_int(text)
+                    if number is not None:
+                        put(doc, record_field, number)
+                else:
+                    put(doc, record_field, text)
+                continue
 
         # Always keep the original field, as text, for searching and teaching.
         put(doc, "winlog.event_data." + key, text)
@@ -435,7 +543,7 @@ class Elastic:
         token = base64.b64encode((user + ":" + password).encode()).decode()
         self.auth = "Basic " + token
 
-    def call(self, method, path, body=None, ndjson=False):
+    def call(self, method, path, body=None, ndjson=False, timeout=120):
         data = None
         headers = {"Authorization": self.auth}
         if body is not None:
@@ -443,7 +551,7 @@ class Elastic:
             headers["Content-Type"] = "application/x-ndjson" if ndjson else "application/json"
         req = urllib.request.Request(self.url + path, data=data, method=method, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=120) as resp:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return resp.status, json.loads(resp.read() or b"{}")
         except urllib.error.HTTPError as err:
             raw = err.read()
@@ -472,47 +580,35 @@ def main():
         fail("file not found: " + args.file)
     dataset = args.name or os.path.splitext(os.path.basename(args.file))[0]
 
-    # 1. Read
-    events = []
-    bad_lines = 0
-    with open(args.file, "r", encoding="utf-8-sig") as handle:
-        for line in handle:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except ValueError:
-                bad_lines += 1
-                continue
-            if isinstance(obj, dict):
-                events.append(obj)
-    if not events:
+    # 1. First pass: count the events and measure the clock gap
+    print("")
+    print("sode-replay %s: reading %s" % (VERSION, args.file), flush=True)
+    print("  pass 1 of 3: counting events and measuring the clock gap", flush=True)
+    total, bad_lines, gap = scan(args.file)
+    if not total:
         fail("no events found in " + args.file)
 
-    # 2. Timestamps
-    times, gap, guessed = original_times(events)
-    known = [t for t in times if t is not None]
-    if not known:
+    # 2. Second pass: find the first and last event time
+    print("  pass 2 of 3: finding the first and last event (%d events)" % total, flush=True)
+    first = last = None
+    for ev in read_events(args.file):
+        if ev is None:
+            continue
+        t, _ = event_time(ev, gap)
+        if t is None:
+            continue
+        if first is None or t < first:
+            first = t
+        if last is None or t > last:
+            last = t
+    if first is None:
         fail("no usable timestamps found in " + args.file)
-    first, last = min(known), max(known)
     shift = dt.timedelta(0)
     if not args.keep_time:
         target_end = dt.datetime.now(UTC) - dt.timedelta(minutes=args.end_minutes_ago)
         shift = target_end - last
 
-    # 3. Normalise
-    docs = []
-    per_stream = {}
-    for ev, t in zip(events, times):
-        stream, doc = normalise(ev, dataset)
-        original = t or first
-        doc["@timestamp"] = iso(original + shift)
-        put(doc, "labels.sode_original_time", iso(original))
-        docs.append((stream, doc))
-        per_stream[stream] = per_stream.get(stream, 0) + 1
-
-    # 4. Connect
+    # 3. Connect
     es = Elastic(os.environ.get("ES_URL", "http://elasticsearch:9200"),
                  os.environ.get("ES_USER", "elastic"),
                  os.environ.get("ES_PASSWORD", ""))
@@ -520,59 +616,101 @@ def main():
     if status != 200:
         fail("cannot reach Elasticsearch (HTTP %s): %s" % (status, json.dumps(info)[:300]))
 
-    # 5. Remove an earlier copy of this dataset, if any
+    # 4. Remove an earlier copy of this dataset, if any
     status, result = es.call(
         "POST",
         "/logs-*-%s/_delete_by_query?refresh=true&conflicts=proceed"
         "&ignore_unavailable=true&allow_no_indices=true" % NAMESPACE,
-        {"query": {"term": {"labels.sode_dataset": dataset}}})
+        {"query": {"term": {"labels.sode_dataset": dataset}}}, timeout=900)
     removed = result.get("deleted", 0) if status == 200 else 0
 
-    # 6. Load in batches
+    # 5. Third pass: normalise and load, one batch at a time
     loaded = 0
-    errors = []
-    batch_size = 500
-    for start in range(0, len(docs), batch_size):
+    sent = 0
+    rejected = collections.Counter()
+    per_stream = collections.Counter()
+    per_host = collections.Counter()
+    how_timed = collections.Counter()
+    next_mark = 10
+
+    def send(batch):
         lines = []
-        for stream, doc in docs[start:start + batch_size]:
-            index = "logs-%s-%s" % (stream, NAMESPACE)
-            lines.append(json.dumps({"create": {"_index": index}}))
+        for stream, doc in batch:
+            lines.append(json.dumps({"create": {"_index": "logs-%s-%s" % (stream, NAMESPACE)}}))
             lines.append(json.dumps(doc))
         payload = ("\n".join(lines) + "\n").encode("utf-8")
-        status, result = es.call("POST", "/_bulk", payload, ndjson=True)
+        status, result = es.call("POST", "/_bulk", payload, ndjson=True, timeout=300)
         if status != 200:
             fail("bulk load failed (HTTP %s): %s" % (status, json.dumps(result)[:500]))
+        good = 0
         for item in result.get("items", []):
             outcome = item.get("create", {})
             if outcome.get("status") in (200, 201):
-                loaded += 1
+                good += 1
             else:
-                errors.append(outcome.get("error", {}))
+                err = outcome.get("error", {}) or {}
+                rejected["%s: %s" % (err.get("type"), str(err.get("reason"))[:160])] += 1
+        return good
+
+    print("  pass 3 of 3: loading into Elasticsearch", flush=True)
+    batch = []
+    for ev in read_events(args.file):
+        if ev is None:
+            continue
+        stream, doc = normalise(ev, dataset)
+        t, how = event_time(ev, gap)
+        how_timed[how] += 1
+        original = t or first
+        doc["@timestamp"] = iso(original + shift)
+        put(doc, "labels.sode_original_time", iso(original))
+        per_stream[stream] += 1
+        per_host[doc["host"]["name"]] += 1
+        batch.append((stream, doc))
+        if len(batch) >= BATCH_SIZE:
+            loaded += send(batch)
+            sent += len(batch)
+            batch = []
+            while total >= 20 * BATCH_SIZE and sent * 100 // total >= next_mark and next_mark < 100:
+                print("  ... %d%% loaded" % next_mark, flush=True)
+                next_mark += 10
+    if batch:
+        loaded += send(batch)
+        sent += len(batch)
     es.call("POST", "/logs-*-%s/_refresh?ignore_unavailable=true&allow_no_indices=true" % NAMESPACE)
 
-    # 7. Report
+    # 6. Report
     print("")
     print("sode-replay: dataset '%s'" % dataset)
     print("  Elasticsearch      : %s" % info.get("version", {}).get("number", "?"))
-    print("  events read        : %d" % len(events))
+    print("  events read        : %d" % total)
     if bad_lines:
         print("  unreadable lines   : %d (skipped)" % bad_lines)
     print("  recorded between   : %s  and  %s (UTC)" % (iso(first), iso(last)))
-    if guessed:
-        print("  times estimated    : %d events without UtcTime (offset %s applied)" % (guessed, gap))
+    if how_timed["estimated"]:
+        print("  times estimated    : %d events without UtcTime (offset %s applied)"
+              % (how_timed["estimated"], gap if gap is not None else "none"))
+    if how_timed["collector"]:
+        print("  collector times    : %d events timed by the collector's own clock"
+              % how_timed["collector"])
+    if how_timed["none"]:
+        print("  no time found      : %d events placed at the start" % how_timed["none"])
     if args.keep_time:
         print("  replayed to        : original times kept")
     else:
         print("  replayed to        : %s  and  %s (UTC)" % (iso(first + shift), iso(last + shift)))
     if removed:
         print("  earlier copy       : %d events removed first" % removed)
+    if len(per_host) > 1:
+        for host, number in per_host.most_common(8):
+            print("  host %-30s : %d" % (host, number))
     for stream in sorted(per_stream):
         print("  -> logs-%s-%s : %d" % (stream, NAMESPACE, per_stream[stream]))
-    print("  loaded             : %d of %d" % (loaded, len(docs)))
-    if errors:
-        print("  FAILED             : %d events were rejected. First reasons:" % len(errors))
-        for err in errors[:3]:
-            print("     - %s: %s" % (err.get("type"), str(err.get("reason"))[:200]))
+    print("  loaded             : %d of %d" % (loaded, sent))
+    if rejected:
+        print("  FAILED             : %d events were rejected. Most common reasons:"
+              % sum(rejected.values()))
+        for reason, number in rejected.most_common(3):
+            print("     - %d x %s" % (number, reason))
         sys.exit(2)
     print("  result             : OK")
 

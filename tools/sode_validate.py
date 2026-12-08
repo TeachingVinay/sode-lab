@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """
-sode-validate v0 - test a Sigma rule against the data loaded in the SODE lab.
+sode-validate v0.1 - test a Sigma rule against the data loaded in the SODE lab.
 
 What it does, in order:
   1. Reads one Sigma rule (a .yml file).
   2. Translates it to an Elasticsearch query with the same converter and the
      same field mapping ("ecs_windows") that "sigma convert" uses.
-  3. Runs the query over the lab data (logs-*-sode), across all time.
-  4. Lists the matching events and says whether the rule fired.
+  3. Limits the search to the kind of event the rule was written for (its
+     "logsource"). A converted query does not carry that limit itself: a
+     rule about process creation would otherwise also match every other
+     event that mentions the same program. Whoever deploys a rule has to
+     add this limit, and here the tool does it.
+  4. Runs the query over the lab data (logs-*-sode), across all time.
+  5. Lists the matching events and says whether the rule fired.
 
 Usage (from the sode-lab folder):
   docker compose run --rm tools python tools/sode_validate.py rules/RULE.yml
@@ -15,6 +20,7 @@ Usage (from the sode-lab folder):
 Options:
   --dataset NAME   only search events loaded from one dataset
   --show N         how many matching events to list (default 10)
+  --no-scope       search every kind of event (skip step 3), to see the difference
 """
 
 import argparse
@@ -26,6 +32,63 @@ from sigma.collection import SigmaCollection
 from sigma.pipelines.elasticsearch.windows import ecs_windows
 
 from sode_replay import NAMESPACE, Elastic, fail
+
+SYSMON = "Microsoft-Windows-Sysmon/Operational"
+PS_OPERATIONAL = "Microsoft-Windows-PowerShell/Operational"
+PS_CLASSIC = "Windows PowerShell"
+
+# Sigma logsource category -> the Windows events it means, as
+# (channel, [event IDs]) pairs. This follows the SigmaHQ logsource
+# conventions for Windows.
+CATEGORY_SCOPE = {
+    "process_creation": [(SYSMON, ["1"]), ("Security", ["4688"])],
+    "file_change": [(SYSMON, ["2"])],
+    "network_connection": [(SYSMON, ["3"])],
+    "sysmon_status": [(SYSMON, ["4", "16"])],
+    "process_termination": [(SYSMON, ["5"])],
+    "driver_load": [(SYSMON, ["6"])],
+    "image_load": [(SYSMON, ["7"])],
+    "create_remote_thread": [(SYSMON, ["8"])],
+    "raw_access_thread": [(SYSMON, ["9"])],
+    "process_access": [(SYSMON, ["10"])],
+    "file_event": [(SYSMON, ["11"])],
+    "registry_add": [(SYSMON, ["12"])],
+    "registry_delete": [(SYSMON, ["12"])],
+    "registry_set": [(SYSMON, ["13"])],
+    "registry_rename": [(SYSMON, ["14"])],
+    "registry_event": [(SYSMON, ["12", "13", "14"])],
+    "create_stream_hash": [(SYSMON, ["15"])],
+    "pipe_created": [(SYSMON, ["17", "18"])],
+    "wmi_event": [(SYSMON, ["19", "20", "21"])],
+    "dns_query": [(SYSMON, ["22"])],
+    "file_delete": [(SYSMON, ["23", "26"])],
+    "process_tampering": [(SYSMON, ["25"])],
+    "sysmon_error": [(SYSMON, ["255"])],
+    "ps_module": [(PS_OPERATIONAL, ["4103"])],
+    "ps_script": [(PS_OPERATIONAL, ["4104"])],
+    "ps_classic_start": [(PS_CLASSIC, ["400"])],
+    "ps_classic_provider_start": [(PS_CLASSIC, ["600"])],
+    "ps_classic_script": [(PS_CLASSIC, ["800"])],
+}
+
+
+def scope_for(category):
+    """Return (Elasticsearch filter, plain description) for a logsource
+    category, or (None, None) if the category is not in the table."""
+    pairs = CATEGORY_SCOPE.get(category or "")
+    if not pairs:
+        return None, None
+    options = []
+    words = []
+    for channel, codes in pairs:
+        options.append({"bool": {"filter": [
+            {"match_phrase": {"winlog.channel": channel}},
+            {"terms": {"event.code": codes}},
+        ]}})
+        name = "Sysmon" if channel == SYSMON else channel
+        words.append("%s %s" % (name, "/".join(codes)))
+    return ({"bool": {"should": options, "minimum_should_match": 1}},
+            "%s events only (%s)" % (category.replace("_", " "), ", ".join(words)))
 
 
 def short(text, width):
@@ -54,6 +117,8 @@ def main():
     parser.add_argument("rule", help="Sigma rule file (.yml)")
     parser.add_argument("--dataset", help="only search events loaded from this dataset")
     parser.add_argument("--show", type=int, default=10, help="matching events to list (default 10)")
+    parser.add_argument("--no-scope", action="store_true",
+                        help="search every kind of event, not only the kind the rule was written for")
     args = parser.parse_args()
 
     if not os.path.isfile(args.rule):
@@ -75,6 +140,14 @@ def main():
     level = str(rule.level.name).lower() if rule.level else "-"
     source = rule.logsource
     logsource = "/".join(p for p in (source.product, source.category, source.service) if p) or "-"
+    scope_filter, scope_words = scope_for(source.category)
+    if args.no_scope:
+        scope_filter, scope_words = None, "every kind of event (--no-scope)"
+    elif source.service and not source.category:
+        scope_words = "set by the rule itself (its query names the log channel)"
+    elif scope_filter is None:
+        scope_words = ("every kind of event (no limit known for '%s')"
+                       % (source.category or "this rule"))
 
     # 3. Search
     es = Elastic(os.environ.get("ES_URL", "http://elasticsearch:9200"),
@@ -85,13 +158,16 @@ def main():
     hits = []
     for query in queries:
         must = [{"query_string": {"query": query, "analyze_wildcard": True}}]
+        limits = []
         if args.dataset:
-            must.append({"term": {"labels.sode_dataset": args.dataset}})
+            limits.append({"term": {"labels.sode_dataset": args.dataset}})
+        if scope_filter is not None:
+            limits.append(scope_filter)
         body = {
             "size": max(args.show, 0),
             "track_total_hits": True,
             "sort": [{"@timestamp": "asc"}],
-            "query": {"bool": {"must": must}},
+            "query": {"bool": {"must": must, "filter": limits}},
         }
         status, result = es.call(
             "POST", "/%s/_search?ignore_unavailable=true&allow_no_indices=true" % index, body)
@@ -115,6 +191,7 @@ def main():
         print("  %-13s : %s" % (label, short(query, 400)))
     scope = index + (" (dataset %s)" % args.dataset if args.dataset else "")
     print("  searched      : %s" % scope)
+    print("  limited to    : %s" % scope_words)
     print("  matches       : %d" % total)
     for hit in hits[: args.show]:
         doc = hit.get("_source", {})
