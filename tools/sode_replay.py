@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-sode-replay v0.1 - load a recorded Windows log dataset into the SODE lab.
+sode-replay v0.2 - load a recorded log dataset into the SODE lab.
+
+It reads two kinds of recording, and recognises which one it was given:
+  - Windows event logs (Sysmon, Security, PowerShell and others)
+  - Zeek network logs (conn, dns, http, ssl and others)
 
 What it does, in order:
   1. Reads a dataset file with one JSON event per line (the OTRF Security
@@ -16,6 +20,10 @@ What it does, in order:
      Kibana and detection rules see them as recent.
   4. Removes any earlier copy of the same dataset, then loads the events
      into Elasticsearch data streams named logs-<source>-sode.
+
+Zeek records are stored the way the Elastic Zeek integration stores them:
+common facts in ECS fields (source.ip, dns.question.name, url.original)
+and every original Zeek field under zeek.<log>.<field>.
 
 It uses only the Python standard library, so there is nothing to install.
 
@@ -36,7 +44,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSION = "0.1"
+VERSION = "0.2"
 UTC = dt.timezone.utc
 NAMESPACE = "sode"
 BATCH_SIZE = 500
@@ -340,6 +348,9 @@ def event_time(ev, gap):
     datasets is local time. The gap between the two is measured on the
     Sysmon events (see scan) and applied to the others. If neither is
     possible, the collector's own timestamp is used."""
+    if is_zeek(ev):
+        moment = epoch_time(ev.get("ts"))
+        return (moment, "exact") if moment is not None else (None, "none")
     exact = parse_time(ev.get("UtcTime"))
     if exact is not None:
         return exact, "exact"
@@ -398,6 +409,8 @@ def scan(path):
 # --------------------------------------------------------------------------
 
 def normalise(ev, dataset):
+    if is_zeek(ev):
+        return normalise_zeek(ev, dataset)
     channel = str(ev.get("Channel") or "")
     channel = CHANNEL_SPELLING.get(channel.lower(), channel)
     code = str(ev.get("EventID")) if ev.get("EventID") is not None else ""
@@ -534,6 +547,205 @@ def normalise(ev, dataset):
 
 
 # --------------------------------------------------------------------------
+# Zeek network logs
+# --------------------------------------------------------------------------
+
+# The Zeek "conn" log is stored under zeek.connection, as the Elastic Zeek
+# integration and the Sigma Zeek mapping both expect. Other logs keep their name.
+ZEEK_NAMESPACE = {"conn": "connection"}
+
+# Fields that every Zeek record may carry and that are handled separately.
+ZEEK_COMMON = {"@stream", "@system", "@proc", "ts", "uid",
+               "id_orig_h", "id_orig_p", "id_resp_h", "id_resp_p"}
+
+# Original Zeek fields whose stored name differs from zeek.<log>.<field>.
+ZEEK_RENAME = {
+    ("ssl", "server_name"): "zeek.ssl.server.name",
+    ("files", "conn_uids"): "zeek.files.session_ids",
+    ("files", "rx_hosts"): "zeek.files.rx_host",
+    ("files", "tx_hosts"): "zeek.files.tx_host",
+    ("kerberos", "till"): "zeek.kerberos.valid.until",
+    ("kerberos", "error_msg"): "zeek.kerberos.error.msg",
+    ("smb_files", "times_accessed"): "zeek.smb_files.accessed",
+    ("smb_files", "times_changed"): "zeek.smb_files.ctime",
+    ("smb_files", "times_created"): "zeek.smb_files.created",
+    ("smb_files", "times_modified"): "zeek.smb_files.mtime",
+    ("weird", "addl"): "zeek.weird.additional_info",
+    ("pe", "compile_ts"): "zeek.pe.compile_time",
+    ("x509", "certificate_version"): "zeek.x509.certificate.version",
+    ("x509", "certificate_serial"): "zeek.x509.certificate.serial",
+    ("x509", "certificate_subject"): "zeek.x509.certificate.subject",
+    ("x509", "certificate_issuer"): "zeek.x509.certificate.issuer",
+    ("x509", "certificate_not_valid_before"): "zeek.x509.certificate.valid.from",
+    ("x509", "certificate_not_valid_after"): "zeek.x509.certificate.valid.until",
+    ("x509", "certificate_key_alg"): "zeek.x509.certificate.key.algorithm",
+    ("x509", "certificate_key_type"): "zeek.x509.certificate.key.type",
+    ("x509", "certificate_key_length"): "zeek.x509.certificate.key.length",
+    ("x509", "certificate_sig_alg"): "zeek.x509.certificate.signature_algorithm",
+    ("x509", "certificate_exponent"): "zeek.x509.certificate.exponent",
+    ("x509", "basic_constraints_ca"):
+        "zeek.x509.certificate.basic_constraints.certificate_authority",
+}
+
+# Original Zeek fields that hold a clock time as seconds since 1970.
+ZEEK_TIME_FIELDS = {
+    ("kerberos", "till"), ("pe", "compile_ts"),
+    ("smb_files", "times_accessed"), ("smb_files", "times_changed"),
+    ("smb_files", "times_created"), ("smb_files", "times_modified"),
+    ("x509", "certificate_not_valid_before"), ("x509", "certificate_not_valid_after"),
+}
+
+# Original Zeek fields that are also copied to a standard ECS field.
+# "seconds" marks a duration in seconds, stored in ECS as nanoseconds.
+ZEEK_ECS = {
+    ("conn", "proto"): ["network.transport"],
+    ("conn", "service"): ["network.protocol"],
+    ("conn", "duration"): ["seconds:event.duration"],
+    ("conn", "orig_bytes"): ["source.bytes"],
+    ("conn", "resp_bytes"): ["destination.bytes"],
+    ("conn", "orig_pkts"): ["source.packets"],
+    ("conn", "resp_pkts"): ["destination.packets"],
+    ("conn", "orig_l2_addr"): ["source.mac"],
+    ("conn", "resp_l2_addr"): ["destination.mac"],
+    ("dns", "proto"): ["network.transport"],
+    ("dns", "query"): ["dns.question.name"],
+    ("dns", "qtype_name"): ["dns.question.type"],
+    ("dns", "qclass_name"): ["dns.question.class"],
+    ("dns", "rcode_name"): ["dns.response_code"],
+    ("dns", "trans_id"): ["text:dns.id"],
+    ("dns", "answers"): ["dns.answers.data"],
+    ("dns", "TTLs"): ["whole:dns.answers.ttl"],
+    ("dns", "rtt"): ["seconds:event.duration"],
+    ("http", "method"): ["http.request.method"],
+    ("http", "uri"): ["url.original"],
+    ("http", "host"): ["url.domain", "destination.domain"],
+    ("http", "user_agent"): ["user_agent.original"],
+    ("http", "version"): ["http.version"],
+    ("http", "status_code"): ["http.response.status_code"],
+    ("http", "request_body_len"): ["http.request.body.bytes"],
+    ("http", "response_body_len"): ["http.response.body.bytes"],
+    ("ssl", "server_name"): ["tls.client.server_name"],
+    ("ssl", "ja3"): ["tls.client.ja3"],
+    ("ssl", "ja3s"): ["tls.server.ja3s"],
+    ("ssl", "cipher"): ["tls.cipher"],
+    ("ssl", "subject"): ["tls.server.subject"],
+    ("ssl", "issuer"): ["tls.server.issuer"],
+    ("ssl", "established"): ["tls.established"],
+    ("ssl", "resumed"): ["tls.resumed"],
+    ("files", "filename"): ["file.name"],
+    ("files", "mime_type"): ["file.mime_type"],
+    ("files", "md5"): ["file.hash.md5"],
+    ("files", "sha1"): ["file.hash.sha1"],
+    ("files", "sha256"): ["file.hash.sha256"],
+    ("files", "total_bytes"): ["file.size"],
+    ("files", "duration"): ["seconds:event.duration"],
+    ("dce_rpc", "rtt"): ["seconds:event.duration"],
+    ("dpd", "proto"): ["network.transport"],
+    ("notice", "proto"): ["network.transport"],
+    ("notice", "src"): ["source.address"],
+    ("notice", "dst"): ["destination.address"],
+    ("notice", "p"): ["destination.port"],
+    ("notice", "msg"): ["message"],
+    ("smb_files", "name"): ["file.name"],
+}
+
+ZEEK_PROTOCOL = {"dns": "dns", "http": "http", "ssl": "tls", "dce_rpc": "dce_rpc",
+                 "kerberos": "kerberos", "smb_files": "smb", "smb_mapping": "smb"}
+ZEEK_FILE_LOGS = {"files", "smb_files", "pe", "x509"}
+
+
+def is_zeek(ev):
+    return "@stream" in ev and "ts" in ev
+
+
+def epoch_time(value):
+    """Seconds since 1970 -> an aware datetime, or None."""
+    try:
+        return dt.datetime.fromtimestamp(float(value), UTC)
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
+def normalise_zeek(ev, dataset):
+    log = str(ev.get("@stream") or "unknown")
+    space = ZEEK_NAMESPACE.get(log, log)
+    stream = "zeek." + log
+
+    doc = {}
+    put(doc, "data_stream.type", "logs")
+    put(doc, "data_stream.dataset", stream)
+    put(doc, "data_stream.namespace", NAMESPACE)
+    put(doc, "event.kind", "event")
+    put(doc, "event.module", "zeek")
+    put(doc, "event.dataset", stream)
+    put(doc, "event.category", ["file"] if log in ZEEK_FILE_LOGS else ["network"])
+    put(doc, "observer.product", "Zeek")
+    put(doc, "observer.type", "sensor")
+    if ev.get("@system"):
+        put(doc, "observer.hostname", str(ev["@system"]))
+    put(doc, "labels.sode_dataset", dataset)
+    put(doc, "tags", ["sode", "replay"])
+    if log in ZEEK_PROTOCOL:
+        put(doc, "network.protocol", ZEEK_PROTOCOL[log])
+
+    # Who talked to whom
+    related = []
+    for side, target in (("orig", "source"), ("resp", "destination")):
+        address = ev.get("id_%s_h" % side)
+        if address not in (None, ""):
+            put(doc, target + ".address", str(address))
+            ip = to_ip(address)
+            if ip is not None:
+                put(doc, target + ".ip", ip)
+                related.append(ip)
+        port = ev.get("id_%s_p" % side)
+        if port is not None:
+            number = to_int(port)
+            if number is not None:
+                put(doc, target + ".port", number)
+    if related:
+        put(doc, "related.ip", related)
+    if ev.get("uid"):
+        put(doc, "zeek.session_id", str(ev["uid"]))
+
+    for key, value in ev.items():
+        if key in ZEEK_COMMON or value is None or value == "" or value == []:
+            continue
+        if isinstance(value, dict):
+            continue
+        stored = value
+        if (log, key) in ZEEK_TIME_FIELDS:
+            moment = epoch_time(value)
+            stored = iso(moment) if moment is not None else str(value)
+        put(doc, ZEEK_RENAME.get((log, key)) or "zeek.%s.%s" % (space, key), stored)
+
+        for target in ZEEK_ECS.get((log, key), ()):
+            kind, _, field = target.rpartition(":")
+            if kind == "seconds":
+                try:
+                    put(doc, field, int(round(float(value) * 1e9)))
+                except (TypeError, ValueError):
+                    pass
+            elif kind == "text":
+                put(doc, field, str(value))
+            elif kind == "whole":
+                try:
+                    items = value if isinstance(value, list) else [value]
+                    put(doc, field, [int(round(float(x))) for x in items])
+                except (TypeError, ValueError):
+                    pass
+            elif field in ("source.address", "destination.address"):
+                put(doc, field, str(value))
+                ip = to_ip(value)
+                if ip is not None:
+                    put(doc, field.replace(".address", ".ip"), ip)
+            else:
+                put(doc, field, value)
+
+    return stream, doc
+
+
+# --------------------------------------------------------------------------
 # Elasticsearch (plain HTTP, standard library only)
 # --------------------------------------------------------------------------
 
@@ -664,7 +876,8 @@ def main():
         doc["@timestamp"] = iso(original + shift)
         put(doc, "labels.sode_original_time", iso(original))
         per_stream[stream] += 1
-        per_host[doc["host"]["name"]] += 1
+        per_host[(doc.get("host") or {}).get("name")
+                 or "sensor " + str((doc.get("observer") or {}).get("hostname"))] += 1
         batch.append((stream, doc))
         if len(batch) >= BATCH_SIZE:
             loaded += send(batch)
