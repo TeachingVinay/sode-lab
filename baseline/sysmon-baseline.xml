@@ -1,0 +1,195 @@
+<!--
+  SODE lab: Sysmon configuration used to record the benign baseline.
+
+  Purpose: record ordinary, harmless activity on a clean Windows 11 machine,
+  so that detection rules can be tested for false alarms.
+
+  Approach: log every process start, network connection, DNS query, named
+  pipe, driver load and remote thread. For the very high volume event types
+  (file creation, registry changes, process access) log only the places and
+  file types that detection rules usually look at. Image loads, process
+  exits, file deletions and clipboard contents are not logged.
+
+  Written for the Sysmon built into Windows 11 (schema 4.91); uses the 4.90
+  configuration format.
+-->
+<Sysmon schemaversion="4.90">
+  <HashAlgorithms>md5,sha256,IMPHASH</HashAlgorithms>
+  <EventFiltering>
+
+    <!-- Event 1: process creation. Log all. -->
+    <RuleGroup name="" groupRelation="or">
+      <ProcessCreate onmatch="exclude" />
+    </RuleGroup>
+
+    <!-- Event 2: a file's creation time was changed. Log all. -->
+    <RuleGroup name="" groupRelation="or">
+      <FileCreateTime onmatch="exclude" />
+    </RuleGroup>
+
+    <!-- Event 3: network connection. Log all. -->
+    <RuleGroup name="" groupRelation="or">
+      <NetworkConnect onmatch="exclude" />
+    </RuleGroup>
+
+    <!-- Event 5: process ended. Log none. -->
+    <RuleGroup name="" groupRelation="or">
+      <ProcessTerminate onmatch="include" />
+    </RuleGroup>
+
+    <!-- Event 6: driver loaded. Log all. -->
+    <RuleGroup name="" groupRelation="or">
+      <DriverLoad onmatch="exclude" />
+    </RuleGroup>
+
+    <!-- Event 7: image (DLL) loaded. Log none: far too many. -->
+    <RuleGroup name="" groupRelation="or">
+      <ImageLoad onmatch="include" />
+    </RuleGroup>
+
+    <!-- Event 8: thread created in another process. Log all. -->
+    <RuleGroup name="" groupRelation="or">
+      <CreateRemoteThread onmatch="exclude" />
+    </RuleGroup>
+
+    <!-- Event 9: raw disk read. Log all. -->
+    <RuleGroup name="" groupRelation="or">
+      <RawAccessRead onmatch="exclude" />
+    </RuleGroup>
+
+    <!-- Event 10: one process opened another. Log only access to LSASS. -->
+    <RuleGroup name="" groupRelation="or">
+      <ProcessAccess onmatch="include">
+        <TargetImage condition="is">C:\Windows\system32\lsass.exe</TargetImage>
+      </ProcessAccess>
+    </RuleGroup>
+
+    <!-- Event 11: file created. Log program, script, shortcut, archive and
+         macro-document files, and anything written to start-up, scheduled
+         task, download and shared folders. -->
+    <RuleGroup name="" groupRelation="or">
+      <FileCreate onmatch="include">
+        <TargetFilename condition="end with">.exe</TargetFilename>
+        <TargetFilename condition="end with">.dll</TargetFilename>
+        <TargetFilename condition="end with">.sys</TargetFilename>
+        <TargetFilename condition="end with">.scr</TargetFilename>
+        <TargetFilename condition="end with">.cpl</TargetFilename>
+        <TargetFilename condition="end with">.msi</TargetFilename>
+        <TargetFilename condition="end with">.ps1</TargetFilename>
+        <TargetFilename condition="end with">.psm1</TargetFilename>
+        <TargetFilename condition="end with">.bat</TargetFilename>
+        <TargetFilename condition="end with">.cmd</TargetFilename>
+        <TargetFilename condition="end with">.vbs</TargetFilename>
+        <TargetFilename condition="end with">.vbe</TargetFilename>
+        <TargetFilename condition="end with">.js</TargetFilename>
+        <TargetFilename condition="end with">.jse</TargetFilename>
+        <TargetFilename condition="end with">.wsf</TargetFilename>
+        <TargetFilename condition="end with">.hta</TargetFilename>
+        <TargetFilename condition="end with">.jar</TargetFilename>
+        <TargetFilename condition="end with">.lnk</TargetFilename>
+        <TargetFilename condition="end with">.url</TargetFilename>
+        <TargetFilename condition="end with">.chm</TargetFilename>
+        <TargetFilename condition="end with">.iso</TargetFilename>
+        <TargetFilename condition="end with">.img</TargetFilename>
+        <TargetFilename condition="end with">.vhd</TargetFilename>
+        <TargetFilename condition="end with">.zip</TargetFilename>
+        <TargetFilename condition="end with">.7z</TargetFilename>
+        <TargetFilename condition="end with">.rar</TargetFilename>
+        <TargetFilename condition="end with">.docm</TargetFilename>
+        <TargetFilename condition="end with">.xlsm</TargetFilename>
+        <TargetFilename condition="end with">.pptm</TargetFilename>
+        <TargetFilename condition="end with">.dotm</TargetFilename>
+        <TargetFilename condition="end with">.xll</TargetFilename>
+        <TargetFilename condition="end with">.rtf</TargetFilename>
+        <TargetFilename condition="contains">\Start Menu\Programs\Startup\</TargetFilename>
+        <TargetFilename condition="contains">\Windows\System32\Tasks\</TargetFilename>
+        <TargetFilename condition="contains">\Windows\Tasks\</TargetFilename>
+        <TargetFilename condition="contains">\Downloads\</TargetFilename>
+        <TargetFilename condition="contains">\Users\Public\</TargetFilename>
+      </FileCreate>
+    </RuleGroup>
+    <!-- ...but not the thousands of files Windows Update unpacks. -->
+    <RuleGroup name="" groupRelation="or">
+      <FileCreate onmatch="exclude">
+        <TargetFilename condition="begin with">C:\Windows\WinSxS\</TargetFilename>
+        <TargetFilename condition="begin with">C:\Windows\SoftwareDistribution\</TargetFilename>
+        <TargetFilename condition="begin with">C:\Windows\servicing\</TargetFilename>
+        <TargetFilename condition="begin with">C:\$WinREAgent\</TargetFilename>
+        <Image condition="begin with">C:\Windows\WinSxS\</Image>
+      </FileCreate>
+    </RuleGroup>
+
+    <!-- Events 12, 13, 14: registry. Log only the keys used for start-up,
+         services, security settings and file-type handlers. -->
+    <RuleGroup name="" groupRelation="or">
+      <RegistryEvent onmatch="include">
+        <TargetObject condition="contains">\CurrentVersion\Run</TargetObject>
+        <TargetObject condition="contains">\CurrentVersion\Explorer\Shell Folders</TargetObject>
+        <TargetObject condition="contains">\CurrentVersion\Explorer\User Shell Folders</TargetObject>
+        <TargetObject condition="contains">\CurrentVersion\Image File Execution Options</TargetObject>
+        <TargetObject condition="contains">\CurrentVersion\Winlogon</TargetObject>
+        <TargetObject condition="contains">\CurrentVersion\Policies\System</TargetObject>
+        <TargetObject condition="contains">\CurrentVersion\Windows\AppInit_DLLs</TargetObject>
+        <TargetObject condition="contains">\Control\Session Manager\AppCertDlls</TargetObject>
+        <TargetObject condition="contains">\Control\Lsa\</TargetObject>
+        <TargetObject condition="contains">\SecurityProviders\WDigest</TargetObject>
+        <TargetObject condition="contains">\Control\Terminal Server\</TargetObject>
+        <TargetObject condition="contains">\Windows Defender\Exclusions</TargetObject>
+        <TargetObject condition="contains">DisableAntiSpyware</TargetObject>
+        <TargetObject condition="contains">DisableRealtimeMonitoring</TargetObject>
+        <TargetObject condition="contains">\Policies\Microsoft\Windows\PowerShell\</TargetObject>
+        <TargetObject condition="contains">\Environment\UserInitMprLogonScript</TargetObject>
+        <TargetObject condition="contains">\Security\VBAWarnings</TargetObject>
+        <TargetObject condition="contains">\shell\open\command</TargetObject>
+        <TargetObject condition="end with">\ImagePath</TargetObject>
+        <TargetObject condition="end with">\ServiceDll</TargetObject>
+      </RegistryEvent>
+    </RuleGroup>
+
+    <!-- Event 15: file stream created (marks downloaded files). Log all. -->
+    <RuleGroup name="" groupRelation="or">
+      <FileCreateStreamHash onmatch="exclude" />
+    </RuleGroup>
+
+    <!-- Events 17, 18: named pipe created or connected. Log all. -->
+    <RuleGroup name="" groupRelation="or">
+      <PipeEvent onmatch="exclude" />
+    </RuleGroup>
+
+    <!-- Events 19, 20, 21: WMI subscriptions. Log all. -->
+    <RuleGroup name="" groupRelation="or">
+      <WmiEvent onmatch="exclude" />
+    </RuleGroup>
+
+    <!-- Event 22: DNS query. Log all. -->
+    <RuleGroup name="" groupRelation="or">
+      <DnsQuery onmatch="exclude" />
+    </RuleGroup>
+
+    <!-- Event 23: file deleted, with a copy kept. Log none. -->
+    <RuleGroup name="" groupRelation="or">
+      <FileDelete onmatch="include" />
+    </RuleGroup>
+
+    <!-- Event 24: clipboard contents. Log none, for privacy. -->
+    <RuleGroup name="" groupRelation="or">
+      <ClipboardChange onmatch="include" />
+    </RuleGroup>
+
+    <!-- Event 25: process image tampering. Log all. -->
+    <RuleGroup name="" groupRelation="or">
+      <ProcessTampering onmatch="exclude" />
+    </RuleGroup>
+
+    <!-- Event 26: file deleted, no copy kept. Log none. -->
+    <RuleGroup name="" groupRelation="or">
+      <FileDeleteDetected onmatch="include" />
+    </RuleGroup>
+
+    <!-- Event 29: new executable file detected. Log all. -->
+    <RuleGroup name="" groupRelation="or">
+      <FileExecutableDetected onmatch="exclude" />
+    </RuleGroup>
+
+  </EventFiltering>
+</Sysmon>
