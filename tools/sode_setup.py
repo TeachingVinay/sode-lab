@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-sode-setup v0 - prepare Elasticsearch for the SODE lab data.
+sode-setup v0.1 - prepare Elasticsearch for the SODE lab data.
 
 Elasticsearch decides how each field is stored when it first sees it. For
 most fields the built-in choice for logs is right: an exact, case-sensitive
@@ -76,6 +76,7 @@ EXPECTED = [
     ("powershell.file.script_block_text", "wildcard"),
     ("winlog.event_data.CallTrace", "wildcard"),
     ("winlog.event_data.ScriptBlockText", "wildcard"),
+    ("winlog.event_data.ContextInfo", "wildcard"),
     ("id.resp_h", "ip"),
     ("process.command_line", "wildcard"),
     ("process.name", "keyword"),
@@ -121,16 +122,24 @@ def show_status(es):
     print("  lab data streams       : %d, holding %d events" % (len(streams), total))
     if not streams:
         return
+    # The stored type is read from the mapping itself. The "field capabilities"
+    # request would not do: it reports keyword, constant_keyword and wildcard
+    # all as "keyword".
     names = ",".join(name for name, _ in EXPECTED)
-    status, caps = es.call("GET", "/logs-*-%s/_field_caps?fields=%s&ignore_unavailable=true" % (NAMESPACE, names))
+    status, mapping = es.call("GET", "/logs-*-%s/_mapping/field/%s?ignore_unavailable=true" % (NAMESPACE, names))
     if status != 200:
         print("  field types            : could not be read (HTTP %s)" % status)
         return
-    fields = caps.get("fields", {})
+    fields = {}
+    for index in mapping.values():
+        for name, entry in (index.get("mappings") or {}).items():
+            for leaf in (entry.get("mapping") or {}).values():
+                if leaf.get("type"):
+                    fields.setdefault(name, set()).add(leaf["type"])
     print("  field types in the loaded data:")
     problems = 0
     for name, wanted in EXPECTED:
-        kinds = sorted(k for k in (fields.get(name) or {}) if k != "unmapped")
+        kinds = sorted(fields.get(name) or [])
         if not kinds:
             print("    %-40s not present in the loaded data" % name)
             continue
