@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-sode-replay v0.2 - load a recorded log dataset into the SODE lab.
+sode-replay v0.3 - load a recorded log dataset into the SODE lab.
 
 It reads two kinds of recording, and recognises which one it was given:
   - Windows event logs (Sysmon, Security, PowerShell and others)
@@ -34,6 +34,8 @@ Usage (from the sode-lab folder):
 
 import argparse
 import base64
+import hashlib
+import struct
 import collections
 import datetime as dt
 import ipaddress
@@ -44,7 +46,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSION = "0.2"
+VERSION = "0.3"
 UTC = dt.timezone.utc
 NAMESPACE = "sode"
 BATCH_SIZE = 500
@@ -216,6 +218,40 @@ NXLOG_INT_TARGETS = {"winlog.process.pid", "winlog.process.thread.id"}
 # Channel names are stored with one spelling, whatever the recording used,
 # because Sigma rules compare them exactly.
 CHANNEL_SPELLING = {"security": "Security", "system": "System", "application": "Application"}
+
+# Recordings made with the lab's own exporter (baseline/Export-Baseline.ps1)
+# carry the record's housekeeping fields under names starting with "System.".
+# They are stored under winlog.*, the way Winlogbeat stores them.
+SYSTEM_RECORD_FIELDS = {
+    "System.EventRecordID": "winlog.record_id",
+    "System.ProviderGuid": "winlog.provider_guid",
+    "System.ProcessID": "winlog.process.pid",
+    "System.ThreadID": "winlog.process.thread.id",
+    "System.UserID": "winlog.user.identifier",
+    "System.Version": "winlog.version",
+    "System.Opcode": "winlog.opcode",
+    "System.Task": "winlog.task",
+}
+SYSTEM_INT_TARGETS = {"winlog.process.pid", "winlog.process.thread.id"}
+AUDIT_SUCCESS_BIT = 0x0020000000000000
+AUDIT_FAILURE_BIT = 0x0010000000000000
+
+# Security-log events that get an ECS category and type, as the Elastic
+# Windows integration assigns them. 4688 (process start) is handled apart.
+SECURITY_CATEGORY = {
+    "4624": (["authentication"], ["start"]),
+    "4625": (["authentication"], ["start"]),
+    "4648": (["authentication"], ["start"]),
+    "4634": (["authentication"], ["end"]),
+    "4647": (["authentication"], ["end"]),
+    "4689": (["process"], ["end"]),
+    "5156": (["network"], ["connection"]),
+    "4720": (["iam"], ["user", "creation"]),
+    "4726": (["iam"], ["user", "deletion"]),
+}
+SECURITY_OUTCOME = {"4624": "success", "4625": "failure"}
+
+IP_PROTOCOL_NUMBER = {"tcp": 6, "udp": 17, "sctp": 132}
 
 INT_FIELDS = {"process.pid", "process.parent.pid", "source.port", "destination.port"}
 IP_FIELDS = {"source.ip", "destination.ip"}
@@ -404,6 +440,35 @@ def scan(path):
     return count, bad, gap
 
 
+def community_id(source_ip, dest_ip, source_port, dest_port, protocol):
+    """Community ID v1: one short label for a network flow, the same on
+    every sensor and in both directions, so that records of one connection
+    from different sources can be found with a single search. Returns None
+    when the flow cannot be described (missing address, unknown protocol).
+    Specification: https://github.com/corelight/community-id-spec"""
+    try:
+        a = ipaddress.ip_address(str(source_ip).strip())
+        b = ipaddress.ip_address(str(dest_ip).strip())
+        pa = int(str(source_port).strip())
+        pb = int(str(dest_port).strip())
+    except (ValueError, TypeError):
+        return None
+    proto = str(protocol).strip().lower() if protocol is not None else ""
+    number = IP_PROTOCOL_NUMBER.get(proto)
+    if number is None:
+        number = to_int(proto)
+    if number not in (6, 17, 132) or not (0 <= pa <= 65535 and 0 <= pb <= 65535):
+        return None
+    if a.version != b.version:
+        return None
+    left, right = (a.packed, pa), (b.packed, pb)
+    if right < left:
+        left, right = right, left
+    digest = hashlib.sha1(struct.pack("!H", 0) + left[0] + right[0]
+                          + struct.pack("!BBHH", number, 0, left[1], right[1])).digest()
+    return "1:" + base64.b64encode(digest).decode("ascii")
+
+
 # --------------------------------------------------------------------------
 # Normalisation
 # --------------------------------------------------------------------------
@@ -447,6 +512,12 @@ def normalise(ev, dataset):
     elif channel.lower() == "security" and code == "4688":
         put(doc, "event.category", ["process"])
         put(doc, "event.type", ["start"])
+    elif channel.lower() == "security" and code in SECURITY_CATEGORY:
+        category, kind = SECURITY_CATEGORY[code]
+        put(doc, "event.category", category)
+        put(doc, "event.type", kind)
+    if channel.lower() == "security" and code in SECURITY_OUTCOME:
+        put(doc, "event.outcome", SECURITY_OUTCOME[code])
 
     # Which event-specific mapping applies?
     extra = {}
@@ -473,11 +544,28 @@ def normalise(ev, dataset):
         elif outcome == "AUDIT_FAILURE":
             put(doc, "event.outcome", "failure")
 
+    keywords = to_int(ev.get("System.Keywords"))
+    if channel.lower() == "security" and keywords is not None and code not in SECURITY_OUTCOME:
+        if keywords & AUDIT_SUCCESS_BIT:
+            put(doc, "event.outcome", "success")
+        elif keywords & AUDIT_FAILURE_BIT:
+            put(doc, "event.outcome", "failure")
+
     for key, value in ev.items():
         if key in ENVELOPE or value is None or isinstance(value, (dict, list)):
             continue
         text = str(value)
         if text == "":
+            continue
+
+        if key.startswith("System."):
+            record_field = SYSTEM_RECORD_FIELDS.get(key)
+            if record_field in SYSTEM_INT_TARGETS:
+                number = to_int(text)
+                if number is not None:
+                    put(doc, record_field, number)
+            elif record_field:
+                put(doc, record_field, text)
             continue
 
         if nxlog:
@@ -516,6 +604,16 @@ def normalise(ev, dataset):
             put(doc, "user.name", name)
         elif text != "-":
             put(doc, target, text)
+
+    # One label per network flow (Sysmon 3 and Security 5156).
+    if (is_sysmon and code == "3") or (channel.lower() == "security" and code == "5156"):
+        flow = community_id(ev.get("SourceIp") or ev.get("SourceAddress"),
+                            ev.get("DestinationIp") or ev.get("DestAddress"),
+                            ev.get("SourcePort"),
+                            ev.get("DestinationPort") or ev.get("DestPort"),
+                            ev.get("Protocol"))
+        if flow:
+            put(doc, "network.community_id", flow)
 
     # Convenience fields that real collectors also add.
     proc = doc.get("process", {})
@@ -652,6 +750,8 @@ ZEEK_ECS = {
 ZEEK_PROTOCOL = {"dns": "dns", "http": "http", "ssl": "tls", "dce_rpc": "dce_rpc",
                  "kerberos": "kerberos", "smb_files": "smb", "smb_mapping": "smb"}
 ZEEK_FILE_LOGS = {"files", "smb_files", "pe", "x509"}
+# Logs without a "proto" field whose traffic is always TCP.
+ZEEK_TCP_LOGS = {"http", "ssl", "dce_rpc", "smb_files", "smb_mapping"}
 
 
 def is_zeek(ev):
@@ -705,6 +805,16 @@ def normalise_zeek(ev, dataset):
                 put(doc, target + ".port", number)
     if related:
         put(doc, "related.ip", related)
+    # Zeek's own names for the two ends, as Sigma rules for Zeek use them.
+    for zeek_name in ("orig_h", "orig_p", "resp_h", "resp_p"):
+        raw = ev.get("id_" + zeek_name)
+        if raw not in (None, ""):
+            put(doc, "id." + zeek_name, to_int(raw) if zeek_name.endswith("_p") else str(raw))
+    transport = ev.get("proto") or ("tcp" if log in ZEEK_TCP_LOGS else None)
+    flow = community_id(ev.get("id_orig_h"), ev.get("id_resp_h"),
+                        ev.get("id_orig_p"), ev.get("id_resp_p"), transport)
+    if flow:
+        put(doc, "network.community_id", flow)
     if ev.get("uid"):
         put(doc, "zeek.session_id", str(ev["uid"]))
 

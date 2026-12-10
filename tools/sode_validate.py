@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """
-sode-validate v0.1 - test a Sigma rule against the data loaded in the SODE lab.
+sode-validate v0.2 - test a Sigma rule against the data loaded in the SODE lab.
 
 What it does, in order:
   1. Reads one Sigma rule (a .yml file).
   2. Translates it to an Elasticsearch query with the same converter and the
-     same field mapping ("ecs_windows") that "sigma convert" uses.
+     same field mapping that "sigma convert" uses: "ecs_windows" for Windows
+     rules, "ecs_zeek_beats" for rules written for Zeek network logs.
   3. Limits the search to the kind of event the rule was written for (its
      "logsource"). A converted query does not carry that limit itself: a
      rule about process creation would otherwise also match every other
@@ -30,6 +31,7 @@ import sys
 from sigma.backends.elasticsearch import LuceneBackend
 from sigma.collection import SigmaCollection
 from sigma.pipelines.elasticsearch.windows import ecs_windows
+from sigma.pipelines.elasticsearch.zeek import ecs_zeek_beats
 
 from sode_replay import NAMESPACE, Elastic, fail
 
@@ -129,7 +131,9 @@ def main():
         text = handle.read()
     try:
         collection = SigmaCollection.from_yaml(text)
-        backend = LuceneBackend(processing_pipeline=ecs_windows())
+        product = str(collection.rules[0].logsource.product or "").lower()
+        pipeline = ecs_zeek_beats() if product == "zeek" else ecs_windows()
+        backend = LuceneBackend(processing_pipeline=pipeline)
         queries = backend.convert(collection)
     except Exception as err:  # the converter explains what it could not handle
         fail("could not translate the rule: %s" % err)
@@ -144,7 +148,7 @@ def main():
     if args.no_scope:
         scope_filter, scope_words = None, "every kind of event (--no-scope)"
     elif source.service and not source.category:
-        scope_words = "set by the rule itself (its query names the log channel)"
+        scope_words = "set by the rule itself (its query names the log it reads)"
     elif scope_filter is None:
         scope_words = ("every kind of event (no limit known for '%s')"
                        % (source.category or "this rule"))

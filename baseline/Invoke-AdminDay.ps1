@@ -118,7 +118,8 @@ Act "A08" "Read the start-up entries in the registry" {
 }
 
 Act "A09" "Create a temporary local account, then remove it" {
-    $secret = "Sd!" + [guid]::NewGuid().ToString("N").Substring(0, 12) + "aA1"
+    # Fourteen characters at most: "net user" stops and asks a question for longer passwords.
+    $secret = "Sd!" + [guid]::NewGuid().ToString("N").Substring(0, 8) + "aA1"
     & net user sode.temp $secret /add /comment:"SODE baseline temporary account" | Out-Null
     & net user sode.temp | Out-Null
     & net user sode.temp /delete | Out-Null
@@ -219,6 +220,8 @@ Act "A22" "Open Notepad and two web pages, then close them" {
     $notepad = Start-Process notepad.exe -PassThru
     Start-Sleep -Seconds 4
     Stop-Process -Id $notepad.Id -Force -ErrorAction SilentlyContinue
+    # Windows 11 starts Notepad through a launcher, so the window belongs to another process.
+    Get-Process Notepad -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Process msedge.exe "https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon"
     Start-Sleep -Seconds 20
     Start-Process msedge.exe "https://github.com/TeachingVinay/sode-lab"
