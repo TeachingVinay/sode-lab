@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-sode-setup v0.1 - prepare Elasticsearch for the SODE lab data.
+sode-setup v0.2 - prepare Elasticsearch for the SODE lab data.
 
 Elasticsearch decides how each field is stored when it first sees it. For
 most fields the built-in choice for logs is right: an exact, case-sensitive
@@ -85,6 +85,12 @@ EXPECTED = [
     ("service.name", "keyword"),
     ("winlog.event_data.ServiceFileName", "keyword"),
     ("winlog.channel", "keyword"),
+    ("winlog.event_data.Company", "keyword"),
+    ("source.ip", "ip"),
+    ("destination.port", "long"),
+    ("labels.sode_original_time", None),    # None = shown, no fixed expectation
+    ("winlog.logon.id", None),
+    ("message", None),
 ]
 
 
@@ -143,9 +149,12 @@ def show_status(es):
         if not kinds:
             print("    %-40s not present in the loaded data" % name)
             continue
-        verdict = "as expected" if kinds == [wanted] else "EXPECTED %s" % wanted
-        if kinds != [wanted]:
-            problems += 1
+        if wanted is None:
+            verdict = "(shown for information)"
+        else:
+            verdict = "as expected" if kinds == [wanted] else "EXPECTED %s" % wanted
+            if kinds != [wanted]:
+                problems += 1
         print("    %-40s %-10s %s" % (name, "/".join(kinds), verdict))
     if problems:
         print("  %d field(s) differ. If the template was installed after the data was loaded," % problems)
