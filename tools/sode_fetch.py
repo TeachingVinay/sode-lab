@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-sode-fetch v0 - download the public datasets used in the SODE lab.
+sode-fetch v0.1 - download the public datasets used in the SODE lab.
 
 What it does, in order:
   1. Looks up the dataset you name in a fixed list (the CATALOG below).
@@ -47,6 +47,7 @@ CHUNK = 1024 * 1024
 #   sha256  fingerprint of the downloaded file
 #   bytes   size of the downloaded file
 #   save_as final file name in the datasets folder
+#   dataset the name the file is loaded under in the lab (tools/sode_load.py)
 # Zip archives also carry "unzip": the one file expected inside, with its
 # own size and fingerprint. The final file is then the unpacked one.
 CATALOG = {
@@ -64,6 +65,7 @@ CATALOG = {
                     "bytes": 286839,
                 },
                 "save_as": "psh_lsass_memory_dump_comsvcs_2020-10-18T19500924.json",
+                "dataset": "lsass-comsvcs",
             },
         ],
     },
@@ -81,12 +83,141 @@ CATALOG = {
                     "bytes": 385334029,
                 },
                 "save_as": "apt29_evals_day1_manual_2020-05-01225525.json",
+                "dataset": "apt29-day1-host",
             },
             {
                 "path": "datasets/compound/apt29/day1/zeek/combined_zeek.log",
                 "sha256": "2b3268dd04f54e0bc3d6b11fdec85e821a0be7b4754b71d7fd7c9595a7d235d1",
                 "bytes": 1243861,
                 "save_as": "apt29_day1_zeek_combined.log",
+                "dataset": "apt29-day1-net",
+            },
+        ],
+    },
+    # Small recordings of one technique each (Week 6 onwards).
+    "remote-service-1": {
+        "title": "Remote service creation, first tool (three hosts, 4,348 events)",
+        "files": [
+            {
+                "path": "datasets/atomic/windows/lateral_movement/host/"
+                        "empire_psexec_dcerpc_tcp_svcctl.zip",
+                "sha256": "8f40e7fc86bbbf31ebd50b3ba537cf0f4378392ae3e74de84bee00aeb0de1fa5",
+                "bytes": 656179,
+                "unzip": {
+                    "member": "empire_psexec_dcerpc_tcp_svcctl_2020-09-20121608.json",
+                    "sha256": "968c4b699f7239d106577b2b8e206edfaf812f193a60e663966258af67a56acc",
+                    "bytes": 12650959,
+                },
+                "save_as": "empire_psexec_dcerpc_tcp_svcctl_2020-09-20121608.json",
+                "dataset": "remote-service-1",
+            },
+        ],
+    },
+    "remote-service-2": {
+        "title": "Remote service creation, second tool (three hosts, 3,390 events)",
+        "files": [
+            {
+                "path": "datasets/atomic/windows/lateral_movement/host/"
+                        "covenant_sharpsc_create_dcerpc_smb_svcctl.zip",
+                "sha256": "77487bbd1fc7954adbc9ba07bfeeeb9d57192b0f0e0f54e1ee5a05c71a5be84a",
+                "bytes": 276984,
+                "unzip": {
+                    "member": "covenant_sharpsc_create_dcerpc_smb_svcctl_2020-08-06022635.json",
+                    "sha256": "e958724950b4363db2ae2bd868b91c3d728045e7704a49f45026b0077f3838b6",
+                    "bytes": 7282299,
+                },
+                "save_as": "covenant_sharpsc_create_dcerpc_smb_svcctl_2020-08-06022635.json",
+                "dataset": "remote-service-2",
+            },
+        ],
+    },
+    "remote-service-3": {
+        "title": "Remote service creation, third tool (three hosts, 7,504 events)",
+        "files": [
+            {
+                "path": "datasets/atomic/windows/lateral_movement/host/"
+                        "empire_smbexec_dcerpc_smb_svcctl.zip",
+                "sha256": "c0fc435c9ce0ecdc7cd57b4055977b949ac6b1cae9d7f4ce7aa0f0e5eae7d7f1",
+                "bytes": 753172,
+                "unzip": {
+                    "member": "empire_smbexec_dcerpc_smb_svcctl_2020-09-20025716.json",
+                    "sha256": "04411a61f42eb9723d4e4abaa1ef9bba9883d118d0e55091993e577e6cb49ff7",
+                    "bytes": 20686465,
+                },
+                "save_as": "empire_smbexec_dcerpc_smb_svcctl_2020-09-20025716.json",
+                "dataset": "remote-service-3",
+            },
+        ],
+    },
+    "remote-management-1": {
+        "title": "Remote command over Windows Remote Management (three hosts, 4,284 events)",
+        "files": [
+            {
+                "path": "datasets/atomic/windows/lateral_movement/host/"
+                        "covenant_psremoting_command.zip",
+                "sha256": "4a2e0f9688c87a90b17b608ff38fb2230ceb7305ea0368703dcfe53269e3f096",
+                "bytes": 359550,
+                "unzip": {
+                    "member": "covenant_psremoting_command_2020-08-06115603.json",
+                    "sha256": "2e749fa04bf44837d8bf78db303cdd1937b05e15f89f5cd67bb982f14f103de2",
+                    "bytes": 9592189,
+                },
+                "save_as": "covenant_psremoting_command_2020-08-06115603.json",
+                "dataset": "remote-management-1",
+            },
+        ],
+    },
+    "share-copy-1": {
+        "title": "File copied to another machine over a file share (three hosts, 506 events)",
+        "files": [
+            {
+                "path": "datasets/atomic/windows/lateral_movement/host/"
+                        "covenant_copy_smb_CreateRequest.zip",
+                "sha256": "a43e5f20cb412fc068c9e2449e5a7bd0cf8456ebe6a782e69301ea0905590871",
+                "bytes": 25786,
+                "unzip": {
+                    "member": "covenant_copy_smb_CreateRequest_2020-09-22145302.json",
+                    "sha256": "62ef44eb2cac434d9f26ae762f42defe253f0bc1dd61b0d09e17f5b715b4d2d3",
+                    "bytes": 665742,
+                },
+                "save_as": "covenant_copy_smb_CreateRequest_2020-09-22145302.json",
+                "dataset": "share-copy-1",
+            },
+        ],
+    },
+    "wmi-process-1": {
+        "title": "Process started on another machine through WMI (three hosts, 2,343 events)",
+        "files": [
+            {
+                "path": "datasets/atomic/windows/lateral_movement/host/"
+                        "covenant_sharpwmi_create_dcerpc_wmi.zip",
+                "sha256": "6ff5d99660a2ce3691d198e63398ea50d8112472c469c756eeb82b83440ce626",
+                "bytes": 195240,
+                "unzip": {
+                    "member": "covenant_sharpwmi_create_dcerpc_wmi_2020-08-06035621.json",
+                    "sha256": "679715addd91990b31db353ecc1952de8ff9aadbdf7a23cb7b1a1de37a823930",
+                    "bytes": 4416879,
+                },
+                "save_as": "covenant_sharpwmi_create_dcerpc_wmi_2020-08-06035621.json",
+                "dataset": "wmi-process-1",
+            },
+        ],
+    },
+    "scheduled-task-1": {
+        "title": "Scheduled task created on another machine (two hosts, 1,041 events)",
+        "files": [
+            {
+                "path": "datasets/atomic/windows/lateral_movement/host/"
+                        "schtask_create.zip",
+                "sha256": "74394c64b660d5b229936d00ea8b3ceb900126cd9e261f58fa2be766579ec5de",
+                "bytes": 126281,
+                "unzip": {
+                    "member": "schtask_create_2020-12-1907003032.json",
+                    "sha256": "b206c5200ccbe96eecf99d6f96c2362fa45035df2d3a6417f3ae11a1779473d8",
+                    "bytes": 2036014,
+                },
+                "save_as": "schtask_create_2020-12-1907003032.json",
+                "dataset": "scheduled-task-1",
             },
         ],
     },
@@ -258,10 +389,11 @@ def show_catalog():
         spec = CATALOG[name]
         total = sum(final_spec(e)[0] for e in spec["files"])
         have = all(is_present(e) for e in spec["files"])
-        print("  %-15s %-9s %s" % (name, "[here]" if have else "[missing]", human(total)))
-        print("  %-15s %s" % ("", spec["title"]))
+        print("  %-20s %-9s %s" % (name, "[here]" if have else "[missing]", human(total)))
+        print("  %-20s %s" % ("", spec["title"]))
     print("")
     print("To fetch one:  docker compose run --rm tools python tools/sode_fetch.py NAME")
+    print("To load one :  docker compose run --rm tools python tools/sode_load.py NAME")
 
 
 def main():

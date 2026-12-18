@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-sode-checklist v0.1 - run a list of checks against the SODE lab data and
+sode-checklist v0.3 - run a list of checks against the SODE lab data and
 compare every result with the value that was expected.
 
 A check list is one YAML file. Each check is a query or a Sigma rule with
@@ -18,7 +18,9 @@ Kinds of check (one of these keys in each check):
   kql:     a KQL query as typed in Kibana Discover        -> a count
   lucene:  a Lucene query string                           -> a count
   rule:    a Sigma rule file, run as sode_validate runs it -> a count
+  sigma:   a Sigma rule written inside the list itself     -> a count
   esql:    an ES|QL query                                  -> a table
+  pack:    a folder of Sigma rules, each run as a rule     -> rules that fire
 
 Other keys:
   id:        short name of the check (required)
@@ -28,10 +30,19 @@ Other keys:
   by:        a field; the matches are also counted for each value of it
   expect_by: expected counts for values of the "by" field
   scope:     false = run the rule on every kind of event (like --no-scope)
+  condition: replaces the condition of the rule (to try a variant of it)
+  expect_query, expect_query_starts: what the rule must convert to
   rows:      expected number of rows (esql)
   first_rows: rows expected at the top of the table, in order (esql)
   has_rows:  rows expected anywhere in the table (esql)
   groups:    list of {where: {...}, rows: N, sum: {column: N}} (esql)
+  tag:       (pack) only the rules that carry this tag, e.g. attack.t1047
+  expect_files, expect_unconvertible, expect_refused, expect_fired,
+  expect_alerts: (pack) expected numbers of rule files, of files the
+             converter cannot translate, of queries Elasticsearch refuses,
+             of rules with at least one match, and of matches in all
+  expect_rules: (pack) the rules expected to fire, as {file name: count};
+             every other rule is then expected to return 0
   note:      free text, copied to the report
 
 Usage (from the sode-lab folder):
@@ -43,6 +54,7 @@ The report is also written next to the list: LIST.result.md and LIST.result.json
 
 import argparse
 import datetime
+import glob
 import json
 import os
 import re
@@ -57,7 +69,7 @@ from sigma.pipelines.elasticsearch.zeek import ecs_zeek_beats
 from sode_replay import NAMESPACE, Elastic, fail
 from sode_validate import scope_for
 
-VERSION = "v0.1"
+VERSION = "v0.3"
 INDEX = "logs-*-%s" % NAMESPACE
 SEARCH = "/%s/_search?ignore_unavailable=true&allow_no_indices=true" % INDEX
 SAMPLE_FIELDS = ["@timestamp", "host.name", "winlog.channel", "event.code", "event.dataset",
@@ -224,6 +236,83 @@ class Runner:
     def __init__(self, es):
         self.es = es
         self.native_kql = None
+        self.converted = {}
+
+    def convert_file(self, path):
+        """Translate one rule file once. Returns a dict with either
+        "queries" or "error"."""
+        if path not in self.converted:
+            info = {}
+            try:
+                with open(path, "r", encoding="utf-8-sig") as handle:
+                    collection = SigmaCollection.from_yaml(handle.read())
+                rule = collection.rules[0]
+                info["tags"] = [str(tag).lower() for tag in rule.tags]
+                info["title"] = rule.title
+                info["category"] = rule.logsource.category
+                product = str(rule.logsource.product or "").lower()
+                pipeline = ecs_zeek_beats() if product == "zeek" else ecs_windows()
+                info["queries"] = LuceneBackend(processing_pipeline=pipeline).convert(collection)
+                if not info["queries"]:
+                    info["error"] = "the rule produced no query"
+            except Exception as err:
+                info["error"] = "%s: %s" % (type(err).__name__, " ".join(str(err).split())[:200])
+            self.converted[path] = info
+        return self.converted[path]
+
+    def run_pack(self, check, defaults):
+        root = check["pack"].rstrip("/")
+        if not os.path.isdir(root):
+            raise CheckError("rule folder not found: " + root)
+        dataset = check.get("dataset", defaults.get("dataset"))
+        tag = str(check["tag"]).lower() if check.get("tag") else None
+        files = sorted(glob.glob(os.path.join(root, "**", "*.yml"), recursive=True))
+        chosen, unconvertible, refused, fired = 0, [], [], {}
+        alerts = 0
+        for number, path in enumerate(files, 1):
+            if number % 500 == 0 and not tag:
+                print("        ... %d of %d rule files" % (number, len(files)), flush=True)
+            name = path[len(root) + 1:].replace(os.sep, "/")
+            info = self.convert_file(path)
+            if tag and tag not in (info.get("tags") or []):
+                if tag and "tags" not in info and tag in open(path, encoding="utf-8-sig").read().lower():
+                    pass        # carries the tag but cannot be read: counted below
+                else:
+                    continue
+            chosen += 1
+            if "queries" not in info or info.get("error"):
+                unconvertible.append({"file": name, "why": info.get("error")})
+                continue
+            scope_filter = None
+            if check.get("scope", True):
+                scope_filter, _ = scope_for(info.get("category"))
+            filters = []
+            if dataset and dataset != "all":
+                filters.append({"term": {"labels.sode_dataset": dataset}})
+            if scope_filter is not None:
+                filters.append(scope_filter)
+            total, problem = 0, None
+            for query in info["queries"]:
+                body = {"size": 0, "track_total_hits": True,
+                        "query": {"bool": {"must": [{"query_string": {
+                            "query": query, "analyze_wildcard": True}}], "filter": filters}}}
+                try:
+                    status, result = self.es.call("POST", SEARCH, body, timeout=300)
+                except Exception as err:      # no answer in time, connection lost
+                    problem = "no answer: %s" % " ".join(str(err).split())[:200]
+                    break
+                if status != 200:
+                    problem = "HTTP %s: %s" % (status, reason_of(result)[:200])
+                    break
+                total += result.get("hits", {}).get("total", {}).get("value", 0)
+            if problem:
+                refused.append({"file": name, "why": problem})
+            elif total:
+                fired[name] = total
+                alerts += total
+        return {"files": chosen, "unconvertible": unconvertible, "refused": refused,
+                "rules": fired, "fired": len(fired), "alerts": alerts,
+                "dataset": dataset, "query": root + (" [tag %s]" % tag if tag else "")}
 
     def search(self, query, dataset, by=None, extra_filter=None):
         filters = []
@@ -280,16 +369,29 @@ class Runner:
         return {"got": total, "sample": sample, "by": groups, "query": shown, "dataset": dataset}
 
     def run_rule(self, check, dataset, by):
-        path = check["rule"]
-        if not os.path.isfile(path):
-            raise CheckError("rule file not found: " + path)
-        with open(path, "r", encoding="utf-8-sig") as handle:
-            text = handle.read()
         try:
-            collection = SigmaCollection.from_yaml(text)
+            if "sigma" in check:
+                rule_dict = dict(check["sigma"])
+                rule_dict.setdefault("title", "Rule %s of the check list" % check.get("id"))
+            else:
+                path = check["rule"]
+                if not os.path.isfile(path):
+                    raise CheckError("rule file not found: " + path)
+                with open(path, "r", encoding="utf-8-sig") as handle:
+                    text = handle.read()
+                rule_dict = yaml.safe_load(text) if "condition" in check else None
+            if rule_dict is not None:
+                if "condition" in check:
+                    rule_dict["detection"] = dict(rule_dict.get("detection") or {})
+                    rule_dict["detection"]["condition"] = check["condition"]
+                collection = SigmaCollection.from_dicts([rule_dict])
+            else:
+                collection = SigmaCollection.from_yaml(text)
             product = str(collection.rules[0].logsource.product or "").lower()
             pipeline = ecs_zeek_beats() if product == "zeek" else ecs_windows()
             queries = LuceneBackend(processing_pipeline=pipeline).convert(collection)
+        except CheckError:
+            raise
         except Exception as err:
             raise CheckError("could not translate the rule: %s" % err)
         if not queries:
@@ -350,12 +452,38 @@ def row_matches(row, want):
 
 def judge_count(check, outcome):
     problems = []
+    query = outcome.get("query") or ""
+    if "expect_query" in check and query != check["expect_query"]:
+        problems.append("converted to %s, expected %s" % (query, check["expect_query"]))
+    if "expect_query_starts" in check and not query.startswith(check["expect_query_starts"]):
+        problems.append("converted query starts %s, expected %s"
+                        % (query[:len(check["expect_query_starts"]) + 20], check["expect_query_starts"]))
     if "expect" in check and outcome["got"] != check["expect"]:
         problems.append("count %s, expected %s" % (fmt(outcome["got"]), fmt(check["expect"])))
     for key, want in (check.get("expect_by") or {}).items():
         got = (outcome.get("by") or {}).get(str(key), 0)
         if got != want:
             problems.append("%s: %s, expected %s" % (key, fmt(got), fmt(want)))
+    return problems
+
+
+def judge_pack(check, outcome):
+    problems = []
+    for key, got in (("expect_files", outcome["files"]),
+                     ("expect_unconvertible", len(outcome["unconvertible"])),
+                     ("expect_refused", len(outcome["refused"])),
+                     ("expect_fired", outcome["fired"]),
+                     ("expect_alerts", outcome["alerts"])):
+        if key in check and got != check[key]:
+            problems.append("%s: %s, expected %s" % (key[7:].replace("_", " "), fmt(got), fmt(check[key])))
+    if "expect_rules" in check:
+        want = {os.path.basename(str(k)): v for k, v in (check["expect_rules"] or {}).items()}
+        got = {}
+        for name, count in outcome["rules"].items():
+            got[os.path.basename(name)] = got.get(os.path.basename(name), 0) + count
+        for name in sorted(set(want) | set(got)):
+            if want.get(name, 0) != got.get(name, 0):
+                problems.append("rule %s: %s, expected %s" % (name, fmt(got.get(name, 0)), fmt(want.get(name, 0))))
     return problems
 
 
@@ -449,25 +577,35 @@ def main():
         name = str(check.get("id", "?"))
         entry = {"id": name, "note": check.get("note")}
         try:
-            if "esql" in check:
+            if "pack" in check:
+                outcome = runner.run_pack(check, defaults)
+                problems = judge_pack(check, outcome)
+                value = "%d fired" % outcome["fired"]
+                entry.update(kind="pack", query=outcome["query"], dataset=outcome["dataset"],
+                             scope=check.get("scope", True), files=outcome["files"],
+                             fired=outcome["fired"], alerts=outcome["alerts"],
+                             rules=outcome["rules"], refused=outcome["refused"],
+                             unconvertible=outcome["unconvertible"])
+            elif "esql" in check:
                 outcome = runner.run_esql(check)
                 problems = judge_table(check, outcome)
                 value = "%d rows" % len(outcome["table"])
                 entry.update(kind="esql", query=outcome["query"], rows=len(outcome["table"]),
                              columns=outcome["columns"], table=outcome["table"][:60])
-            elif any(key in check for key in ("kql", "lucene", "rule")):
+            elif any(key in check for key in ("kql", "lucene", "rule", "sigma")):
                 outcome = runner.run_count(check, defaults)
                 problems = judge_count(check, outcome)
                 value = fmt(outcome["got"])
-                kind = "rule" if "rule" in check else ("kql" if "kql" in check else "lucene")
+                kind = ("rule" if "rule" in check or "sigma" in check
+                        else ("kql" if "kql" in check else "lucene"))
                 entry.update(kind=kind, query=outcome["query"], dataset=outcome["dataset"],
                              got=outcome["got"], expected=check.get("expect"),
                              by=outcome["by"], sample=outcome["sample"])
-                if "rule" in check:
-                    entry["rule"] = check["rule"]
+                if kind == "rule":
+                    entry["rule"] = check.get("rule") or "(written in the list)"
                     entry["scope"] = check.get("scope", True)
             else:
-                raise CheckError("the check has no kql, lucene, rule or esql key")
+                raise CheckError("the check has no kql, lucene, rule, sigma or esql key")
             status_word = "DIFF" if problems else "PASS"
         except (CheckError, ValueError) as err:
             problems = [str(err)]
@@ -479,10 +617,19 @@ def main():
             entry["kql_parser"] = "elasticsearch" if runner.native_kql else "translated by this tool"
         report.append(entry)
 
-        what = check.get("rule") or check.get("kql") or check.get("lucene") or check.get("esql") or ""
+        if "pack" in check:
+            print("        %d rule files, %d not translatable, %d refused by Elasticsearch, %d fired, %s alerts"
+                  % (entry["files"], len(entry["unconvertible"]), len(entry["refused"]),
+                     entry["fired"], fmt(entry["alerts"])), flush=True)
+        what = (check.get("pack") and entry.get("query") or check.get("rule") or check.get("kql") or check.get("lucene") or check.get("esql")
+                or (entry.get("query") if "sigma" in check else "") or "")
+        if check.get("condition"):
+            what += "  [condition: %s]" % check["condition"]
         print("  %-5s %-6s %12s   %s" % (status_word, name, value, short(what, 78)))
-        for problem in problems:
+        for problem in problems[:25]:
             print("        -> %s" % short(problem, 150))
+        if len(problems) > 25:
+            print("        -> ... and %d more (see the report file)" % (len(problems) - 25))
         if entry.get("by") and (problems or check.get("show_by")):
             print("        by %s: %s" % (check["by"], short(", ".join(
                 "%s %s" % (k, fmt(v)) for k, v in entry["by"].items()), 140)))
@@ -513,7 +660,9 @@ def main():
             handle.write("| Check | Result | Returned | Detail |\n|---|---|---|---|\n")
             for entry in report:
                 returned = fmt(entry["got"]) if "got" in entry else (
-                    "%d rows" % entry["rows"] if "rows" in entry else "-")
+                    "%d rows" % entry["rows"] if "rows" in entry else (
+                        "%d rules fired, %s alerts" % (entry["fired"], fmt(entry["alerts"]))
+                        if "fired" in entry else "-"))
                 detail = "; ".join(entry["problems"]).replace("|", "\\|")
                 handle.write("| %s | %s | %s | %s |\n" % (entry["id"], entry["status"], returned, detail))
         print("  report        : %s.result.md and .result.json" % stem)
