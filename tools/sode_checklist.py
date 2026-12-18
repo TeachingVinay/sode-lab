@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-sode-checklist v0.3 - run a list of checks against the SODE lab data and
+sode-checklist v0.4 - run a list of checks against the SODE lab data and
 compare every result with the value that was expected.
 
 A check list is one YAML file. Each check is a query or a Sigma rule with
@@ -36,7 +36,8 @@ Other keys:
   first_rows: rows expected at the top of the table, in order (esql)
   has_rows:  rows expected anywhere in the table (esql)
   groups:    list of {where: {...}, rows: N, sum: {column: N}} (esql)
-  tag:       (pack) only the rules that carry this tag, e.g. attack.t1047
+  tag:       (pack) only the rules that carry this tag, e.g. attack.t1047;
+             a list of tags means: any of them
   expect_files, expect_unconvertible, expect_refused, expect_fired,
   expect_alerts: (pack) expected numbers of rule files, of files the
              converter cannot translate, of queries Elasticsearch refuses,
@@ -69,7 +70,7 @@ from sigma.pipelines.elasticsearch.zeek import ecs_zeek_beats
 from sode_replay import NAMESPACE, Elastic, fail
 from sode_validate import scope_for
 
-VERSION = "v0.3"
+VERSION = "v0.4"
 INDEX = "logs-*-%s" % NAMESPACE
 SEARCH = "/%s/_search?ignore_unavailable=true&allow_no_indices=true" % INDEX
 SAMPLE_FIELDS = ["@timestamp", "host.name", "winlog.channel", "event.code", "event.dataset",
@@ -136,9 +137,19 @@ def kql_to_dsl(text):
             return {"match_phrase": {field: value}}
         if value == "*":
             return {"exists": {"field": field}}
-        if "*" in value or "?" in value:
-            plain = re.sub(r"\\(.)", r"\1", value.replace("\\*", "\x00"))
-            pattern = plain.replace("\\", "\\\\").replace("\x00", "\\*")
+        if re.search(r"(?<!\\)(?:\\\\)*[*?]", value):
+            # KQL escapes become wildcard-query escapes: a backslash-escaped
+            # character is literal; a bare * or ? stays a wildcard.
+            pattern, i = "", 0
+            while i < len(value):
+                c = value[i]
+                if c == "\\" and i + 1 < len(value):
+                    nxt = value[i + 1]
+                    pattern += ("\\" + nxt) if nxt in "*?\\" else nxt
+                    i += 2
+                    continue
+                pattern += c
+                i += 1
             return {"wildcard": {field: {"value": pattern}}}
         return {"match": {field: re.sub(r"\\(.)", r"\1", value)}}
 
@@ -265,7 +276,9 @@ class Runner:
         if not os.path.isdir(root):
             raise CheckError("rule folder not found: " + root)
         dataset = check.get("dataset", defaults.get("dataset"))
-        tag = str(check["tag"]).lower() if check.get("tag") else None
+        tag = check.get("tag")
+        if tag:
+            tag = [str(t).lower() for t in (tag if isinstance(tag, list) else [tag])]
         files = sorted(glob.glob(os.path.join(root, "**", "*.yml"), recursive=True))
         chosen, unconvertible, refused, fired = 0, [], [], {}
         alerts = 0
@@ -274,11 +287,8 @@ class Runner:
                 print("        ... %d of %d rule files" % (number, len(files)), flush=True)
             name = path[len(root) + 1:].replace(os.sep, "/")
             info = self.convert_file(path)
-            if tag and tag not in (info.get("tags") or []):
-                if tag and "tags" not in info and tag in open(path, encoding="utf-8-sig").read().lower():
-                    pass        # carries the tag but cannot be read: counted below
-                else:
-                    continue
+            if tag and not any(t in (info.get("tags") or []) for t in tag):
+                continue
             chosen += 1
             if "queries" not in info or info.get("error"):
                 unconvertible.append({"file": name, "why": info.get("error")})
@@ -312,7 +322,7 @@ class Runner:
                 alerts += total
         return {"files": chosen, "unconvertible": unconvertible, "refused": refused,
                 "rules": fired, "fired": len(fired), "alerts": alerts,
-                "dataset": dataset, "query": root + (" [tag %s]" % tag if tag else "")}
+                "dataset": dataset, "query": root + (" [tag %s]" % ", ".join(tag) if tag else "")}
 
     def search(self, query, dataset, by=None, extra_filter=None):
         filters = []
