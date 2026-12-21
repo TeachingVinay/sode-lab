@@ -209,6 +209,34 @@ You should see a line "matches" with `2`, and the last line "result" with `RULE 
 
 Your lab is ready.
 
+## From Week 5: the public rule collection
+
+You do not need this for the setup. From Week 5 the lab also uses the public Sigma rule collection (SigmaHQ). Everyone works with one fixed version of it, so that a count means the same on every laptop. Fetch it once, in a terminal in the `sode-lab` folder:
+
+```
+git clone --filter=blob:none --no-checkout https://github.com/SigmaHQ/sigma.git sigma
+```
+
+```
+git -C sigma sparse-checkout set rules
+```
+
+```
+git -C sigma checkout 76e3698604b4a183c12c8f358bd106b099cc4fda
+```
+
+This creates a folder `sigma` of about 40 MB. Then check it:
+
+```
+docker compose run --rm tools python tools/sode_rules.py
+```
+
+You should see 2426 rule files for Windows, and the last line "result" with `OK`. A public rule is then tested like any other rule, for example:
+
+```
+docker compose run --rm tools python tools/sode_validate.py sigma/rules/windows/process_creation/proc_creation_win_sysinternals_psexesvc.yml --dataset apt29-day1-host
+```
+
 ## Every time you use the lab
 
 | To | Command |
@@ -218,6 +246,8 @@ Your lab is ready.
 | stop the lab (your data stays) | `docker compose stop` |
 | see which datasets exist | `docker compose run --rm tools python tools/sode_load.py` |
 | see the lab's settings and data | `docker compose run --rm tools python tools/sode_setup.py` |
+| check the public rule collection (from Week 5) | `docker compose run --rm tools python tools/sode_rules.py` |
+| check the lists of the rule checker | `docker compose run --rm tools python tools/tag_data.py` |
 | get the newest version of this kit | `git pull` |
 
 - The lab starts again by itself when Docker Desktop starts, unless you stopped it with `docker compose stop`.
@@ -266,6 +296,7 @@ Then do Steps 6, 8 and 9 again.
 | `rules/` | detection rules used in the first weeks |
 | `baseline/` | how the lab's own recording of an ordinary Windows machine was made |
 | `datasets/` | appears when you load a dataset: the downloaded files |
+| `sigma/` | appears when you fetch the public rule collection (from Week 5) |
 
 Each tool explains itself at the top of its file, and prints a short help with `--help`, for example:
 
