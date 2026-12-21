@@ -1,5 +1,5 @@
 #!/bin/bash
-# SODE lab: laptop check for macOS and Linux, v0.1
+# SODE lab: laptop check for macOS and Linux, v0.2
 #
 # Says whether this laptop can run the SODE lab, and what is still to do.
 # It only reads facts about the laptop. It changes nothing, installs nothing
@@ -45,9 +45,9 @@ KERNEL=$(uname -s 2>/dev/null)
 
 echo ""
 if [ "$KERNEL" = "Darwin" ]; then
-    echo "SODE lab: laptop check for macOS, v0.1"
+    echo "SODE lab: laptop check for macOS, v0.2"
 else
-    echo "SODE lab: laptop check for Linux, v0.1"
+    echo "SODE lab: laptop check for Linux, v0.2"
 fi
 echo "(This check only reads. It changes nothing on your laptop.)"
 echo ""
@@ -234,7 +234,8 @@ if have curl; then
         "pypi.org:the Sigma tools" \
         "files.pythonhosted.org:the Sigma tools" \
         "github.com:the lab kit and the public rules" \
-        "raw.githubusercontent.com:the datasets"
+        "raw.githubusercontent.com:the datasets" \
+        "release-assets.githubusercontent.com:the lab's own recording"
     do
         SITE=${PAIR%%:*}
         WHAT=${PAIR#*:}

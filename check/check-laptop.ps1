@@ -1,4 +1,4 @@
-# SODE lab: laptop check for Windows, v0.1
+# SODE lab: laptop check for Windows, v0.2
 #
 # Says whether this laptop can run the SODE lab, and what is still to do.
 # It only reads facts about the laptop. It changes nothing, installs nothing
@@ -68,7 +68,7 @@ function Test-Reach([string]$HostName) {
 }
 
 Write-Host ''
-Write-Host 'SODE lab: laptop check for Windows, v0.1'
+Write-Host 'SODE lab: laptop check for Windows, v0.2'
 Write-Host '(This check only reads. It changes nothing on your laptop.)'
 Write-Host ''
 
@@ -258,7 +258,8 @@ $sites = @(
     @('pypi.org', 'the Sigma tools'),
     @('files.pythonhosted.org', 'the Sigma tools'),
     @('github.com', 'the lab kit and the public rules'),
-    @('raw.githubusercontent.com', 'the datasets')
+    @('raw.githubusercontent.com', 'the datasets'),
+    @('release-assets.githubusercontent.com', 'the lab''s own recording')
 )
 $blocked = @()
 foreach ($site in $sites) {

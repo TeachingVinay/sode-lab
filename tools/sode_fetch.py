@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """
-sode-fetch v0.1 - download the public datasets used in the SODE lab.
+sode-fetch v0.2 - download the datasets used in the SODE lab.
 
 What it does, in order:
   1. Looks up the dataset you name in a fixed list (the CATALOG below).
   2. Downloads each file from one pinned version of the public OTRF
      Security Datasets repository, so everyone gets identical data.
+     One dataset, "workstation-baseline", is the lab's own recording of an
+     ordinary Windows machine; it comes from a release of this lab's own
+     repository instead.
   3. Checks every file against a recorded SHA-256 fingerprint. A file
      that does not match is deleted and reported, never used.
   4. Unpacks zip archives into the datasets folder.
@@ -39,11 +42,19 @@ SOURCE_REPO = "OTRF/Security-Datasets"
 SOURCE_COMMIT = "d9d40ef123d2c87d5d3df28c96bcab4f0faccc87"
 BASE_URL = "https://raw.githubusercontent.com/%s/%s/" % (SOURCE_REPO, SOURCE_COMMIT)
 
+# The lab's own recording is published as a file of one release of the lab's
+# repository. A release file is fixed by its tag, like a pinned version.
+OWN_REPO = "TeachingVinay/sode-lab"
+OWN_RELEASE = "datasets-2026-12"
+OWN_URL = "https://github.com/%s/releases/download/%s/" % (OWN_REPO, OWN_RELEASE)
+
 DATASETS_DIR = "datasets"
 CHUNK = 1024 * 1024
 
 # Each dataset is a list of files. For every file:
 #   path    where it sits in the source repository
+#   url     (only for the lab's own recording) the full download address;
+#           "path" then only gives the file name
 #   sha256  fingerprint of the downloaded file
 #   bytes   size of the downloaded file
 #   save_as final file name in the datasets folder
@@ -221,6 +232,28 @@ CATALOG = {
             },
         ],
     },
+    # The lab's own recording: one ordinary Windows 11 machine, no attack.
+    "workstation-baseline": {
+        "title": "Ordinary Windows 11 workstation, no attack: ten days of idle running, "
+                 "Windows updates and one session of administration work "
+                 "(one host, 179,623 events)",
+        "source": "%s, release %s (the lab's own recording)" % (OWN_REPO, OWN_RELEASE),
+        "files": [
+            {
+                "path": "workstation-baseline.zip",
+                "url": OWN_URL + "workstation-baseline.zip",
+                "sha256": "8ff0ca9b7765a58296f84f7b815e4c361566ebd7ae6a7e2256b9bba96758d99e",
+                "bytes": 8001570,
+                "unzip": {
+                    "member": "workstation_baseline_2026-12.json",
+                    "sha256": "d65b3e30812c413c7a727229b2a828b82bb0ceafc57171620acc8d5b36280c31",
+                    "bytes": 186849058,
+                },
+                "save_as": "workstation_baseline_2026-12.json",
+                "dataset": "workstation-baseline",
+            },
+        ],
+    },
 }
 
 
@@ -358,7 +391,8 @@ def fetch(name):
     print("")
     print("sode-fetch: dataset '%s'" % name)
     print("  %s" % spec["title"])
-    print("  source             : %s at version %s" % (SOURCE_REPO, SOURCE_COMMIT[:12]))
+    print("  source             : %s" % (spec.get("source")
+                                        or "%s at version %s" % (SOURCE_REPO, SOURCE_COMMIT[:12])))
     os.makedirs(DATASETS_DIR, exist_ok=True)
     for entry in spec["files"]:
         target = os.path.join(DATASETS_DIR, entry["save_as"])
@@ -366,7 +400,7 @@ def fetch(name):
         if is_present(entry):
             print("  already here       : %s (%s, fingerprint OK)" % (target, human(size)))
             continue
-        url = BASE_URL + entry["path"]
+        url = entry.get("url") or BASE_URL + entry["path"]
         inner = entry.get("unzip")
         if inner:
             archive = os.path.join(DATASETS_DIR, os.path.basename(entry["path"]))

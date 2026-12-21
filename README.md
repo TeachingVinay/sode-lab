@@ -274,4 +274,4 @@ docker compose run --rm tools python tools/sode_validate.py --help
 
 ## Where the data comes from
 
-The recordings are public datasets of the [OTRF Security Datasets](https://github.com/OTRF/Security-Datasets) project (MIT licence), fetched at one fixed version so that everyone has identical data. Detection rules in `rules/` that come from the [SigmaHQ](https://github.com/SigmaHQ/sigma) rule collection keep their original licence and authors.
+The recordings are public datasets of the [OTRF Security Datasets](https://github.com/OTRF/Security-Datasets) project (MIT licence), fetched at one fixed version so that everyone has identical data. One dataset, `workstation-baseline`, is the lab's own recording of an ordinary Windows 11 machine on which nothing was attacked; the folder `baseline/` shows how it was made. Detection rules in `rules/` that come from the [SigmaHQ](https://github.com/SigmaHQ/sigma) rule collection keep their original licence and authors.
