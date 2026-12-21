@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-sode-fetch v0.2 - download the datasets used in the SODE lab.
+sode-fetch v0.3 - download the datasets used in the SODE lab.
 
 What it does, in order:
   1. Looks up the dataset you name in a fixed list (the CATALOG below).
@@ -22,6 +22,13 @@ Usage (from the sode-lab folder):
   docker compose run --rm tools python tools/sode_fetch.py            (list)
   docker compose run --rm tools python tools/sode_fetch.py NAME       (fetch one)
   docker compose run --rm tools python tools/sode_fetch.py --all      (fetch all)
+  docker compose run --rm tools python tools/sode_fetch.py --labels NAME
+                                (fetch the answer labels of one dataset)
+
+Answer labels say, for some records of a dataset, whether they are attack,
+benign or unknown. The rule tester (tools/sode_validate.py) counts a rule's
+matches against them. A label file is published during the course, in the
+week that uses it; before that week this tool reports that it is not there yet.
 """
 
 import argparse
@@ -59,6 +66,8 @@ CHUNK = 1024 * 1024
 #   bytes   size of the downloaded file
 #   save_as final file name in the datasets folder
 #   dataset the name the file is loaded under in the lab (tools/sode_load.py)
+#   benign  true if nothing in the file is an attack: every match of a rule
+#           on it is then a false alarm (tools/sode_validate.py says so)
 # Zip archives also carry "unzip": the one file expected inside, with its
 # own size and fingerprint. The final file is then the unpacked one.
 CATALOG = {
@@ -251,10 +260,39 @@ CATALOG = {
                 },
                 "save_as": "workstation_baseline_2026-12.json",
                 "dataset": "workstation-baseline",
+                "benign": True,
             },
         ],
     },
 }
+
+
+# Answer labels, one file for one dataset. They are release files of the
+# lab's own repository, published in the week that uses them.
+#   week    the teaching week from which the file is available
+LABELS = {
+    "apt29-day1-host": {
+        "title": "the 23 records of Security event 4697 (a service was installed): "
+                 "attack, benign or unknown",
+        "url": "https://github.com/%s/releases/download/labels-apt29-day1-host-v1/"
+               "apt29-day1-host.labels.yml" % OWN_REPO,
+        "sha256": "7707d9e7529680c08ea7571c9c27bd30f9bfc7de6ffbf272dd00a50055c9558f",
+        "bytes": 5637,
+        "week": 6,
+    },
+}
+
+
+def labels_path(dataset):
+    """Where the label file of a dataset is kept once it has been fetched."""
+    return os.path.join(DATASETS_DIR, "%s.labels.yml" % dataset)
+
+
+def benign_datasets():
+    """Datasets in which nothing is an attack."""
+    return {entry.get("dataset") or name
+            for name, spec in CATALOG.items()
+            for entry in spec["files"] if entry.get("benign")}
 
 
 # --------------------------------------------------------------------------
@@ -310,7 +348,7 @@ def remove(path):
         pass
 
 
-def download(url, dest, expected_bytes, expected_sha):
+def download(url, dest, expected_bytes, expected_sha, if_missing=None):
     """Download url to dest, checking size and fingerprint. Returns nothing;
     stops the program with a clear message on any problem."""
     part = dest + ".part"
@@ -335,6 +373,8 @@ def download(url, dest, expected_bytes, expected_sha):
                     next_mark += 25
     except urllib.error.HTTPError as err:
         remove(part)
+        if err.code == 404 and if_missing:
+            fail(if_missing)
         fail("the server answered HTTP %s for %s" % (err.code, url))
     except (urllib.error.URLError, OSError) as err:
         remove(part)
@@ -416,6 +456,25 @@ def fetch(name):
     print("  result             : OK")
 
 
+def fetch_labels(dataset):
+    spec = LABELS[dataset]
+    target = labels_path(dataset)
+    print("")
+    print("sode-fetch: answer labels for '%s'" % dataset)
+    print("  %s" % spec["title"])
+    os.makedirs(DATASETS_DIR, exist_ok=True)
+    if os.path.isfile(target) and os.path.getsize(target) == spec["bytes"] \
+            and sha256_of(target) == spec["sha256"]:
+        print("  already here       : %s (fingerprint OK)" % target)
+    else:
+        print("  downloading        : %s (%s)" % (os.path.basename(target), human(spec["bytes"])))
+        download(spec["url"], target, spec["bytes"], spec["sha256"],
+                 if_missing="the answer labels for '%s' are not published yet. They are made "
+                            "available in Week %d of the course." % (dataset, spec["week"]))
+        print("  saved              : %s (fingerprint OK)" % target)
+    print("  result             : OK")
+
+
 def show_catalog():
     print("")
     print("sode-fetch: datasets available")
@@ -426,6 +485,12 @@ def show_catalog():
         print("  %-20s %-9s %s" % (name, "[here]" if have else "[missing]", human(total)))
         print("  %-20s %s" % ("", spec["title"]))
     print("")
+    print("sode-fetch: answer labels (published during the course)")
+    for name in sorted(LABELS):
+        have = os.path.isfile(labels_path(name))
+        print("  %-20s %-9s from Week %d: %s" % (name, "[here]" if have else "[missing]",
+                                               LABELS[name]["week"], LABELS[name]["title"]))
+    print("")
     print("To fetch one:  docker compose run --rm tools python tools/sode_fetch.py NAME")
     print("To load one :  docker compose run --rm tools python tools/sode_load.py NAME")
 
@@ -434,7 +499,18 @@ def main():
     parser = argparse.ArgumentParser(description="Download the public datasets used in the SODE lab.")
     parser.add_argument("names", nargs="*", help="dataset name(s) from the list")
     parser.add_argument("--all", action="store_true", help="fetch every dataset in the list")
+    parser.add_argument("--labels", metavar="NAME", action="append", default=[],
+                        help="fetch the answer labels of this dataset")
     args = parser.parse_args()
+
+    for dataset in args.labels:
+        if dataset not in LABELS:
+            fail("there are no answer labels for '%s'. Labels exist for: %s."
+                 % (dataset, ", ".join(sorted(LABELS))))
+    for dataset in args.labels:
+        fetch_labels(dataset)
+    if args.labels and not (args.all or args.names):
+        return
 
     names = sorted(CATALOG) if args.all else args.names
     if not names:

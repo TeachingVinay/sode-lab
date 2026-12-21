@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-sode-validate v0.4 - test a Sigma rule against the data loaded in the SODE lab.
+sode-validate v0.5 - test a Sigma rule against the data loaded in the SODE lab.
 
 What it does, in order:
   1. Reads one Sigma rule (a .yml file).
@@ -14,6 +14,11 @@ What it does, in order:
      add this limit, and here the tool does it.
   4. Runs the query over the lab data (logs-*-sode), across all time.
   5. Lists the matching events and says whether the rule fired.
+  6. If answer labels exist for the dataset you name, counts the matches
+     against them: how many are attack, benign, unknown or not labelled, and
+     how many of the labelled attack records are among them. Labels come as a
+     file (tools/sode_fetch.py --labels NAME), or the whole dataset is known
+     to be benign (the lab's own recording of a machine with no attack).
 
 Usage (from the sode-lab folder):
   docker compose run --rm tools python tools/sode_validate.py rules/RULE.yml
@@ -22,6 +27,7 @@ Options:
   --dataset NAME   only search events loaded from one dataset
   --show N         how many matching events to list (default 10)
   --no-scope       search every kind of event (skip step 3), to see the difference
+  --labels FILE    use this label file instead of datasets/NAME.labels.yml
 """
 
 import argparse
@@ -34,7 +40,10 @@ from sigma.collection import SigmaCollection
 from sigma.pipelines.elasticsearch.windows import ecs_windows
 from sigma.pipelines.elasticsearch.zeek import ecs_zeek_beats
 
+import sode_fetch
 from sode_replay import NAMESPACE, Elastic, fail
+
+LABEL_VALUES = ("attack", "benign", "unknown")
 
 
 class Patient:
@@ -191,6 +200,40 @@ def scope_for(category):
             "%s events only (%s)" % (category.replace("_", " "), ", ".join(words)))
 
 
+def read_labels(path, dataset):
+    """Read a label file. Returns its rows grouped by label, and what it covers."""
+    import yaml  # comes with the Sigma converter
+    try:
+        with open(path, "r", encoding="utf-8-sig") as handle:
+            data = yaml.safe_load(handle) or {}
+    except (OSError, yaml.YAMLError) as err:
+        fail("could not read the label file %s: %s" % (path, err))
+    if data.get("dataset") != dataset:
+        fail("the label file %s is for the dataset '%s', not for '%s'."
+             % (path, data.get("dataset"), dataset))
+    groups = {value: [] for value in LABEL_VALUES}
+    for number, row in enumerate(data.get("labels") or [], 1):
+        label = row.get("label")
+        if label not in groups or not all(row.get(k) for k in ("host", "channel", "record_id")):
+            fail("the label file %s, entry %d: needs host, channel, record_id and a label "
+                 "that is one of %s." % (path, number, ", ".join(LABEL_VALUES)))
+        groups[label].append((str(row["host"]), str(row["channel"]), str(row["record_id"])))
+    return groups, str(data.get("covers") or "the records listed in the file")
+
+
+def records_filter(rows):
+    """An Elasticsearch filter that matches exactly the listed records.
+    A record is named by machine, log and record number."""
+    by_log = {}
+    for host, channel, record in rows:
+        by_log.setdefault((host, channel), []).append(record)
+    return {"bool": {"minimum_should_match": 1, "should": [
+        {"bool": {"filter": [{"term": {"host.name": host}},
+                             {"term": {"winlog.channel": channel}},
+                             {"terms": {"winlog.record_id": sorted(records)}}]}}
+        for (host, channel), records in sorted(by_log.items())]}}
+
+
 def short(text, width):
     text = " ".join(str(text).split())
     return text if len(text) <= width else text[: width - 3] + "..."
@@ -219,7 +262,12 @@ def main():
     parser.add_argument("--show", type=int, default=10, help="matching events to list (default 10)")
     parser.add_argument("--no-scope", action="store_true",
                         help="search every kind of event, not only the kind the rule was written for")
+    parser.add_argument("--labels", metavar="FILE",
+                        help="label file to count the matches against "
+                             "(default: datasets/NAME.labels.yml for the dataset named)")
     args = parser.parse_args()
+    if args.labels and not args.dataset:
+        fail("--labels needs --dataset: labels belong to one dataset.")
 
     if not os.path.isfile(args.rule):
         fail("rule file not found: " + args.rule)
@@ -258,6 +306,15 @@ def main():
     index = "logs-*-%s" % NAMESPACE
     total = 0
     hits = []
+    # Answer labels for the dataset, if there are any
+    label_groups, label_words, labelled = None, None, {}
+    all_benign = bool(args.dataset) and args.dataset in sode_fetch.benign_datasets()
+    label_file = args.labels or (sode_fetch.labels_path(args.dataset) if args.dataset else None)
+    if args.labels and not os.path.isfile(args.labels):
+        fail("label file not found: " + args.labels)
+    if label_file and os.path.isfile(label_file) and not all_benign:
+        label_groups, label_words = read_labels(label_file, args.dataset)
+        labelled = {value: 0 for value in LABEL_VALUES}
     for query in queries:
         must = [{"query_string": {"query": query, "analyze_wildcard": True}}]
         limits = []
@@ -282,6 +339,17 @@ def main():
             fail("Elasticsearch rejected the query (HTTP %s): %s" % (status, explain(result, 300)))
         total += result.get("hits", {}).get("total", {}).get("value", 0)
         hits.extend(result.get("hits", {}).get("hits", []))
+        # The same search once more for each label, limited to the labelled records
+        for value in LABEL_VALUES if label_groups else ():
+            if not label_groups[value]:
+                continue
+            count_body = {"size": 0, "track_total_hits": True, "query": {"bool": {
+                "must": must, "filter": limits + [records_filter(label_groups[value])]}}}
+            status, result = es.call("POST", search_path(index), count_body)
+            if status != 200:
+                fail("Elasticsearch did not answer the count against the labels (HTTP %s): %s"
+                     % (status, explain(result, 300)))
+            labelled[value] += result.get("hits", {}).get("total", {}).get("value", 0)
 
     # 4. Report
     print("")
@@ -309,6 +377,24 @@ def main():
             short(what, 110)))
     if total > len(hits[: args.show]):
         print("    ... and %d more" % (total - len(hits[: args.show])))
+    if all_benign:
+        print("  labels        : every event of %s is benign (a machine with no attack)" % args.dataset)
+        if total:
+            print("  of the matches: %d benign, so %d false alarm(s)" % (total, total))
+        else:
+            print("  of the matches: no match, so no false alarm")
+    elif label_groups:
+        sizes = {value: len(label_groups[value]) for value in LABEL_VALUES}
+        print("  labels        : %s (%d records labelled: %d attack, %d benign, %d unknown)"
+              % (label_file, sum(sizes.values()), sizes["attack"], sizes["benign"], sizes["unknown"]))
+        print("  labels cover  : %s. Every other record is not labelled" % label_words)
+        print("  of the matches: %d attack, %d benign, %d unknown, %d not labelled"
+              % (labelled["attack"], labelled["benign"], labelled["unknown"],
+                 total - sum(labelled.values())))
+        print("  attack records: %d of the %d labelled attack records are among the matches"
+              % (labelled["attack"], sizes["attack"]))
+        if total and not sum(labelled.values()):
+            print("  note          : no match is a labelled record, so these labels cannot judge this rule")
     if es.repeats:
         print("  note          : Elasticsearch was short of memory; the search was sent again %d time(s)"
               % es.repeats)
