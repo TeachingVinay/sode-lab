@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-sode-checklist v0.4 - run a list of checks against the SODE lab data and
+sode-checklist v0.5 - run a list of checks against the SODE lab data and
 compare every result with the value that was expected.
 
 A check list is one YAML file. Each check is a query or a Sigma rule with
@@ -51,6 +51,10 @@ Usage (from the sode-lab folder):
   docker compose run --rm tools python tools/sode_checklist.py LIST.yml --only K1,K2
 
 The report is also written next to the list: LIST.result.md and LIST.result.json
+
+When Elasticsearch answers that it is short of memory at that moment (HTTP
+429), the search is sent again after a short wait. The last lines say how
+often that happened; on a healthy lab it is "0" and the line is not printed.
 """
 
 import argparse
@@ -68,9 +72,9 @@ from sigma.pipelines.elasticsearch.windows import ecs_windows
 from sigma.pipelines.elasticsearch.zeek import ecs_zeek_beats
 
 from sode_replay import NAMESPACE, Elastic, fail
-from sode_validate import scope_for
+from sode_validate import Patient, explain, scope_for
 
-VERSION = "v0.4"
+VERSION = "v0.5"
 INDEX = "logs-*-%s" % NAMESPACE
 SEARCH = "/%s/_search?ignore_unavailable=true&allow_no_indices=true" % INDEX
 SAMPLE_FIELDS = ["@timestamp", "host.name", "winlog.channel", "event.code", "event.dataset",
@@ -236,11 +240,7 @@ class CheckError(Exception):
 
 
 def reason_of(result):
-    reason = result.get("error", result)
-    if isinstance(reason, dict):
-        root = (reason.get("root_cause") or [reason])[0]
-        reason = root.get("reason") or reason.get("reason") or reason
-    return " ".join(str(reason).split())[:500]
+    return explain(result, 300)
 
 
 class Runner:
@@ -312,7 +312,7 @@ class Runner:
                     problem = "no answer: %s" % " ".join(str(err).split())[:200]
                     break
                 if status != 200:
-                    problem = "HTTP %s: %s" % (status, reason_of(result)[:200])
+                    problem = "HTTP %s: %s" % (status, explain(result))
                     break
                 total += result.get("hits", {}).get("total", {}).get("value", 0)
             if problem:
@@ -562,6 +562,7 @@ def main():
     es = Elastic(os.environ.get("ES_URL", "http://elasticsearch:9200"),
                  os.environ.get("ES_USER", "elastic"),
                  os.environ.get("ES_PASSWORD", ""))
+    es = Patient(es)        # a request answered "short of memory" (HTTP 429) is sent again
     runner = Runner(es)
 
     # Which datasets are loaded: printed once, because a count without its
@@ -653,6 +654,9 @@ def main():
     if runner.native_kql is not None:
         print("  KQL read by   : %s" % ("Elasticsearch's own KQL parser" if runner.native_kql
                                         else "this tool's translator (the server has no KQL query)"))
+    if es.repeats:
+        print("  sent again    : %d searches (Elasticsearch was short of memory at that moment, HTTP 429)"
+              % es.repeats)
     print("  result        : %d checks: %d pass, %d differ, %d could not run"
           % (len(report), counts["PASS"], counts["DIFF"], counts["ERROR"]))
 
@@ -661,7 +665,8 @@ def main():
     try:
         with open(stem + ".result.json", "w", encoding="utf-8") as handle:
             json.dump({"list": args.list, "title": spec.get("title"), "run_at": version_line(when),
-                       "datasets": loaded, "summary": counts, "checks": report},
+                       "datasets": loaded, "summary": counts, "sent_again": es.repeats,
+                       "checks": report},
                       handle, indent=1, ensure_ascii=False, default=str)
         with open(stem + ".result.md", "w", encoding="utf-8") as handle:
             handle.write("# %s\n\nRun %s. %d checks: %d pass, %d differ, %d could not run.\n\n"

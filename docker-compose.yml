@@ -1,5 +1,12 @@
 # SODE lab stack: Elasticsearch + Kibana (Elastic Security), single node.
 # Local teaching use only. Ports are bound to this computer (127.0.0.1) only.
+#
+# Memory: each service has a memory limit, set in the file ".env" (copy
+# ".env.example"). The values were measured and fit a laptop with 8 GB of
+# memory: with less, Elasticsearch ran short of memory on the largest rule
+# folder of the course.
+# Restart: Elasticsearch and Kibana start again by themselves when Docker
+# starts, unless you stopped them yourself with "docker compose stop".
 
 name: sode-lab
 
@@ -8,6 +15,8 @@ services:
   elasticsearch:
     image: docker.elastic.co/elasticsearch/elasticsearch:${STACK_VERSION}
     container_name: sode-elasticsearch
+    restart: unless-stopped
+    mem_limit: ${ES_MEM_LIMIT:-2g}
     environment:
       - discovery.type=single-node
       - cluster.name=sode-lab
@@ -16,7 +25,12 @@ services:
       - xpack.security.http.ssl.enabled=false
       - xpack.security.authc.api_key.enabled=true
       - xpack.license.self_generated.type=basic
-      - ES_JAVA_OPTS=-Xms${ES_HEAP} -Xmx${ES_HEAP}
+      # Elasticsearch works out some of its limits from its memory and from the
+      # number of processors it sees (among them: how large a query may be).
+      # Fixed at 2, and with the 1 GB heap of ".env", so that every laptop
+      # gives the same answers. Do not lower ES_HEAP below 1g.
+      - node.processors=2
+      - ES_JAVA_OPTS=-Xms${ES_HEAP:-1g} -Xmx${ES_HEAP:-1g}
     volumes:
       - esdata:/usr/share/elasticsearch/data
     ports:
@@ -44,11 +58,14 @@ services:
   kibana:
     image: docker.elastic.co/kibana/kibana:${STACK_VERSION}
     container_name: sode-kibana
+    restart: unless-stopped
+    mem_limit: ${KIBANA_MEM_LIMIT:-1536m}
     depends_on:
       kibana-setup:
         condition: service_completed_successfully
     environment:
       - SERVER_NAME=sode-kibana
+      - NODE_OPTIONS=--max-old-space-size=${KIBANA_HEAP_MB:-768}
       - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
       - ELASTICSEARCH_USERNAME=kibana_system
       - ELASTICSEARCH_PASSWORD=${KIBANA_PASSWORD}
@@ -78,6 +95,7 @@ services:
       - ES_URL=http://elasticsearch:9200
       - ES_USER=elastic
       - ES_PASSWORD=${ELASTIC_PASSWORD}
+      - KIBANA_URL=http://kibana:5601
       - PYTHONDONTWRITEBYTECODE=1
     depends_on:
       elasticsearch:

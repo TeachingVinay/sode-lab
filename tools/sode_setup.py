@@ -1,35 +1,50 @@
 #!/usr/bin/env python3
 """
-sode-setup v0.2 - prepare Elasticsearch for the SODE lab data.
+sode-setup v0.3 - prepare Elasticsearch and Kibana for the SODE lab data.
 
-Elasticsearch decides how each field is stored when it first sees it. For
-most fields the built-in choice for logs is right: an exact, case-sensitive
-"keyword". Two kinds of field need a different choice:
+It does two things.
 
-  - Very long values (PowerShell script text, call traces). A keyword field
-    silently skips values over 1,024 characters, so searches miss them.
-    These are stored as "wildcard" instead, which has no length limit and
-    is still exact and case-sensitive.
-  - Zeek's own address fields (id.orig_h, id.resp_h). Stored as "ip", so
-    that address-range conditions in rules work.
+1. Field settings in Elasticsearch. Elasticsearch decides how each field is
+   stored when it first sees it. For most fields the built-in choice for logs
+   is right: an exact, case-sensitive "keyword". Two kinds of field need a
+   different choice:
 
-This tool installs that choice as a small template named logs@custom, the
-customisation point Elastic documents for the logs-*-* data streams.
-Nothing else is changed: every other field keeps the built-in mapping.
+   - Long values (PowerShell script text, call traces, command lines). A
+     keyword field silently skips values over 1,024 characters, so searches
+     miss them. These are stored as "wildcard" instead, which is still exact
+     and case-sensitive and keeps values up to 8,191 characters searchable
+     (Elasticsearch's limit for logs data; longer values are stored but
+     cannot be searched).
+   - Zeek's own address fields (id.orig_h, id.resp_h). Stored as "ip", so
+     that address-range conditions in rules work.
 
-A template only applies to data loaded after it. Data already loaded keeps
-its old mapping, so the lab datasets must be removed and loaded again.
+   This choice is installed as a small template named logs@custom, the
+   customisation point Elastic documents for the logs-*-* data streams.
+   Nothing else is changed: every other field keeps the built-in mapping.
+
+   A template only applies to data loaded after it. Data already loaded keeps
+   its old mapping, so install the template BEFORE loading any dataset.
+
+2. The data view in Kibana. Kibana shows data through a "data view": a named
+   pattern that says which data to search. The lab's data view is named
+   "SODE logs" and covers every lab dataset (logs-*-sode). The tool creates
+   it and makes it Kibana's default data view.
 
 Usage (from the sode-lab folder):
   docker compose run --rm tools python tools/sode_setup.py           (show status)
-  docker compose run --rm tools python tools/sode_setup.py --apply   (install the template)
+  docker compose run --rm tools python tools/sode_setup.py --apply   (install the template, create the data view)
   docker compose run --rm tools python tools/sode_setup.py --reset   (remove the loaded lab data)
+
+Running --apply again is safe: what is already in place is left as it is.
 """
 
 import argparse
+import base64
 import json
 import os
 import sys
+import urllib.error
+import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from sode_replay import NAMESPACE, Elastic, fail
@@ -37,6 +52,15 @@ from sode_replay import NAMESPACE, Elastic, fail
 TEMPLATE_NAME = "logs@custom"
 OWNER = "sode-lab"
 VERSION = 1
+
+# The Kibana data view of the lab
+VIEW_ID = "sode-logs"
+VIEW_NAME = "SODE logs"
+VIEW_PATTERN = "logs-*-%s" % NAMESPACE
+
+# The largest public Sigma rule for Windows at the lab's pin (SigmaHQ 76e3698,
+# "Vulnerable Driver Load") converts to a query with 4,432 conditions.
+LARGEST_RULE = 4432
 
 LONG_TEXT = {"type": "wildcard"}
 
@@ -111,7 +135,160 @@ def lab_streams(es):
     return sorted(d.get("name") for d in result.get("data_streams", []))
 
 
-def show_status(es):
+class Kibana:
+    """The few Kibana requests this tool needs. Kibana runs beside
+    Elasticsearch and accepts the same user and password."""
+
+    def __init__(self, url, user, password):
+        self.url = url.rstrip("/")
+        token = base64.b64encode((user + ":" + password).encode()).decode()
+        self.auth = "Basic " + token
+
+    def call(self, method, path, body=None, timeout=30):
+        data = None
+        headers = {"Authorization": self.auth, "kbn-xsrf": "true"}
+        if body is not None:
+            data = json.dumps(body).encode()
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(self.url + path, data=data, method=method, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read()
+                try:
+                    return resp.status, json.loads(raw or b"{}")
+                except ValueError:
+                    return resp.status, {"text": raw.decode(errors="replace")[:300]}
+        except urllib.error.HTTPError as err:
+            raw = err.read()
+            try:
+                return err.code, json.loads(raw)
+            except ValueError:
+                return err.code, {"error": raw.decode(errors="replace")[:300]}
+        except (urllib.error.URLError, OSError) as err:
+            # Kibana is not running, or is still starting
+            return None, {"error": str(getattr(err, "reason", err))}
+
+
+def find_view(kb):
+    """Return (state, view): state is "found", "missing" or "unreachable"."""
+    status, result = kb.call("GET", "/api/data_views")
+    if status != 200:
+        return "unreachable", {"status": status, "detail": result}
+    for view in result.get("data_view") or []:
+        if view.get("title") == VIEW_PATTERN:
+            return "found", view
+    return "missing", None
+
+
+def default_view(kb):
+    status, result = kb.call("GET", "/api/data_views/default")
+    return result.get("data_view_id") if status == 200 else None
+
+
+def unreachable_text(info):
+    if info.get("status") is None:
+        return "Kibana does not answer yet"
+    if info.get("status") == 503:
+        return "Kibana is still starting"
+    return "Kibana answered HTTP %s: %s" % (info.get("status"), json.dumps(info.get("detail"))[:200])
+
+
+def apply_view(kb):
+    print("")
+    state, view = find_view(kb)
+    if state == "unreachable":
+        print("sode-setup: the data view was NOT created (%s)." % unreachable_text(view))
+        print("  Kibana needs one to two minutes after the lab starts. Check with")
+        print("  \"docker compose ps\" that sode-kibana is healthy, then run this command again.")
+        return False
+    if state == "found":
+        print('sode-setup: data view "%s" (%s) is already there, left as it is'
+              % (view.get("name") or view.get("title"), VIEW_PATTERN))
+    else:
+        body = {"data_view": {"id": VIEW_ID, "title": VIEW_PATTERN, "name": VIEW_NAME,
+                              "timeFieldName": "@timestamp", "allowNoIndex": True},
+                "override": False}
+        status, result = kb.call("POST", "/api/data_views/data_view", body)
+        if status != 200:
+            print("sode-setup: Kibana did not create the data view (HTTP %s): %s"
+                  % (status, json.dumps(result)[:300]))
+            return False
+        view = result.get("data_view") or {"id": VIEW_ID, "name": VIEW_NAME}
+        print('sode-setup: data view "%s" (%s) created' % (VIEW_NAME, VIEW_PATTERN))
+    if default_view(kb) != view.get("id"):
+        status, result = kb.call("POST", "/api/data_views/default",
+                                 {"data_view_id": view.get("id"), "force": True})
+        if status == 200:
+            print("  It is now Kibana's default data view.")
+        else:
+            print("  It could not be made the default data view (HTTP %s). You can still"
+                  " pick it in Discover." % status)
+    return True
+
+
+def megabytes(value):
+    return "%s MB" % format(int(round(value / 1048576.0)), ",")
+
+
+def show_memory(es, kb):
+    """Memory settings in effect, read from the running services."""
+    status, stats = es.call("GET", "/_nodes/stats/jvm,os")
+    if status == 200:
+        for node in (stats.get("nodes") or {}).values():
+            heap = ((node.get("jvm") or {}).get("mem") or {}).get("heap_max_in_bytes")
+            limit = (((node.get("os") or {}).get("cgroup") or {}).get("memory") or {}).get("limit_in_bytes")
+            parts = []
+            if heap:
+                parts.append("working memory (heap) %s" % megabytes(heap))
+            try:
+                if limit and int(limit) < 2 ** 50:      # a very large number means "no limit"
+                    parts.append("container limit %s" % megabytes(int(limit)))
+                elif limit:
+                    parts.append("no container limit")
+            except ValueError:
+                pass                                     # "max" = no limit
+            if parts:
+                print("  Elasticsearch memory   : " + ", ".join(parts))
+            break
+    # How large a query may be. Elasticsearch works this out itself:
+    # heap in MB x 64 / search threads, and never less than 1,024.
+    status, info = es.call("GET", "/_nodes/os,jvm,thread_pool")
+    if status == 200:
+        for node in (info.get("nodes") or {}).values():
+            cpus = (node.get("os") or {}).get("allocated_processors")
+            pool = ((node.get("thread_pool") or {}).get("search") or {})
+            threads = pool.get("size") or pool.get("max")
+            heap = ((node.get("jvm") or {}).get("mem") or {}).get("heap_max_in_bytes")
+            if cpus and threads and heap:
+                largest = max(1024, int(heap // 1048576 * 64 // threads))
+                print("  Elasticsearch queries  : %s processors in use; a query may hold up to %s conditions"
+                      % (cpus, format(largest, ",")))
+                if largest < LARGEST_RULE:
+                    print("    TOO SMALL: the largest public rule holds %s conditions. Check ES_HEAP in the"
+                          % format(LARGEST_RULE, ","))
+                    print("    file .env and \"node.processors\" in docker-compose.yml.")
+            break
+    status, result = kb.call("GET", "/api/status")
+    if status == 200:
+        heap = ((((result.get("metrics") or {}).get("process") or {}).get("memory") or {}).get("heap") or {})
+        if heap.get("size_limit"):
+            print("  Kibana memory          : working memory limit %s" % megabytes(heap["size_limit"]))
+
+
+def show_view(kb):
+    state, view = find_view(kb)
+    if state == "unreachable":
+        print("  Kibana data view       : not checked (%s)" % unreachable_text(view))
+    elif state == "missing":
+        print("  Kibana data view       : not created yet. Run this tool with --apply.")
+    else:
+        is_default = default_view(kb) == view.get("id")
+        print('  Kibana data view       : "%s" (%s)%s'
+              % (view.get("name") or view.get("title"), VIEW_PATTERN,
+                 ", the default data view" if is_default else ", not the default data view"))
+
+
+def show_status(es, kb):
     template = current_template(es)
     print("")
     print("sode-setup: status")
@@ -126,6 +303,8 @@ def show_status(es):
     status, count = es.call("GET", "/logs-*-%s/_count?ignore_unavailable=true&allow_no_indices=true" % NAMESPACE)
     total = count.get("count", 0) if status == 200 else 0
     print("  lab data streams       : %d, holding %d events" % (len(streams), total))
+    show_view(kb)
+    show_memory(es, kb)
     if not streams:
         return
     # The stored type is read from the mapping itself. The "field capabilities"
@@ -169,6 +348,11 @@ def apply_template(es, force):
             fail("a template named %s already exists and was not made by this tool. "
                  "Nothing was changed. Tell your instructor, or run again with --force "
                  "to replace it." % TEMPLATE_NAME)
+        if (owner == OWNER and existing.get("version") == VERSION
+                and (existing.get("template") or {}).get("mappings") == TEMPLATE["template"]["mappings"]):
+            print("")
+            print("sode-setup: template %s is already installed, left as it is" % TEMPLATE_NAME)
+            return
     status, result = es.call("PUT", "/_component_template/" + TEMPLATE_NAME, TEMPLATE)
     if status != 200 or not result.get("acknowledged"):
         fail("Elasticsearch did not accept the template (HTTP %s): %s"
@@ -195,12 +379,13 @@ def reset_data(es):
     print("sode-setup: removed %d lab data streams" % len(streams))
     for name in streams:
         print("  - %s" % name)
-    print("  Next: load the datasets again with tools/sode_replay.py.")
+    print("  Next: load the datasets again with tools/sode_load.py.")
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Prepare Elasticsearch for the SODE lab data.")
-    parser.add_argument("--apply", action="store_true", help="install the logs@custom template")
+    parser = argparse.ArgumentParser(description="Prepare Elasticsearch and Kibana for the SODE lab data.")
+    parser.add_argument("--apply", action="store_true",
+                        help="install the logs@custom template and create the Kibana data view")
     parser.add_argument("--reset", action="store_true", help="remove the loaded lab data (logs-*-sode)")
     parser.add_argument("--force", action="store_true", help="replace a logs@custom template made by someone else")
     args = parser.parse_args()
@@ -211,12 +396,19 @@ def main():
     status, info = es.call("GET", "/")
     if status != 200:
         fail("cannot reach Elasticsearch (HTTP %s): %s" % (status, json.dumps(info)[:300]))
+    kb = Kibana(os.environ.get("KIBANA_URL", "http://kibana:5601"),
+                os.environ.get("ES_USER", "elastic"),
+                os.environ.get("ES_PASSWORD", ""))
 
+    view_ok = True
     if args.apply:
         apply_template(es, args.force)
+        view_ok = apply_view(kb)
     if args.reset:
         reset_data(es)
-    show_status(es)
+    show_status(es, kb)
+    if not view_ok:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

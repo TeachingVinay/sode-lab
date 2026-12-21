@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-sode-validate v0.2 - test a Sigma rule against the data loaded in the SODE lab.
+sode-validate v0.3 - test a Sigma rule against the data loaded in the SODE lab.
 
 What it does, in order:
   1. Reads one Sigma rule (a .yml file).
@@ -27,6 +27,7 @@ Options:
 import argparse
 import os
 import sys
+import time
 
 from sigma.backends.elasticsearch import LuceneBackend
 from sigma.collection import SigmaCollection
@@ -34,6 +35,54 @@ from sigma.pipelines.elasticsearch.windows import ecs_windows
 from sigma.pipelines.elasticsearch.zeek import ecs_zeek_beats
 
 from sode_replay import NAMESPACE, Elastic, fail
+
+
+class Patient:
+    """The connection to Elasticsearch, with patience.
+
+    Elasticsearch answers HTTP 429 when it is short of memory or too busy at
+    that moment ("try again shortly"). The request is then sent again after a
+    short wait, up to five times. Every other answer is passed on unchanged.
+    "repeats" counts how often a request had to be sent again."""
+
+    WAITS = (1, 2, 4, 8, 8)
+
+    def __init__(self, es):
+        self.es = es
+        self.repeats = 0
+
+    def call(self, method, path, body=None, **options):
+        for wait in self.WAITS + (None,):
+            status, result = self.es.call(method, path, body, **options)
+            if status != 429 or wait is None:
+                return status, result
+            self.repeats += 1
+            time.sleep(wait)
+
+
+def _clip(text, limit):
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def explain(result, limit=160):
+    """Why Elasticsearch refused a request: the first reason it gives and,
+    when there is one, the cause underneath it (which is often the real one,
+    for example "too many clauses" under "Failed to parse query")."""
+    error = result.get("error", result) if isinstance(result, dict) else result
+    if not isinstance(error, dict):
+        return _clip(error, limit + 220)
+    node = (error.get("root_cause") or [error])[0]
+    shards = error.get("failed_shards") or []
+    if shards and isinstance(shards[0], dict) and isinstance(shards[0].get("reason"), dict):
+        node = shards[0]["reason"]
+    text = _clip(node.get("reason") or error.get("reason") or error, limit)
+    deepest = node
+    while isinstance(deepest.get("caused_by"), dict):
+        deepest = deepest["caused_by"]
+    if deepest is not node and deepest.get("reason"):
+        text += " (cause: %s)" % _clip(deepest["reason"], 220)
+    return text
 
 SYSMON = "Microsoft-Windows-Sysmon/Operational"
 PS_OPERATIONAL = "Microsoft-Windows-PowerShell/Operational"
@@ -154,9 +203,9 @@ def main():
                        % (source.category or "this rule"))
 
     # 3. Search
-    es = Elastic(os.environ.get("ES_URL", "http://elasticsearch:9200"),
-                 os.environ.get("ES_USER", "elastic"),
-                 os.environ.get("ES_PASSWORD", ""))
+    es = Patient(Elastic(os.environ.get("ES_URL", "http://elasticsearch:9200"),
+                         os.environ.get("ES_USER", "elastic"),
+                         os.environ.get("ES_PASSWORD", "")))
     index = "logs-*-%s" % NAMESPACE
     total = 0
     hits = []
@@ -175,11 +224,12 @@ def main():
         }
         status, result = es.call(
             "POST", "/%s/_search?ignore_unavailable=true&allow_no_indices=true" % index, body)
+        if status == 429:
+            fail("Elasticsearch is short of memory and did not accept the search, also after "
+                 "five more tries. Wait a minute and run the command again. (%s)"
+                 % explain(result))
         if status != 200:
-            reason = result.get("error", result)
-            if isinstance(reason, dict):
-                reason = (reason.get("root_cause") or [reason])[0].get("reason", reason)
-            fail("Elasticsearch rejected the query (HTTP %s): %s" % (status, str(reason)[:600]))
+            fail("Elasticsearch rejected the query (HTTP %s): %s" % (status, explain(result, 300)))
         total += result.get("hits", {}).get("total", {}).get("value", 0)
         hits.extend(result.get("hits", {}).get("hits", []))
 
@@ -209,6 +259,9 @@ def main():
             short(what, 110)))
     if total > len(hits[: args.show]):
         print("    ... and %d more" % (total - len(hits[: args.show])))
+    if es.repeats:
+        print("  note          : Elasticsearch was short of memory; the search was sent again %d time(s)"
+              % es.repeats)
     print("  result        : %s" % ("RULE FIRED" if total else "NO MATCH"))
 
 
