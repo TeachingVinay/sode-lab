@@ -148,7 +148,7 @@ You should see two lines, `sode-elasticsearch` and `sode-kibana`, and both must 
 docker compose build tools
 ```
 
-This builds a small container with Python and the Sigma rule tools. It takes a minute or two and ends without an error message.
+This builds a small container with Python and the Sigma rule tools. It also downloads the list of attack techniques that the rule checker uses (about 55 MB). It takes a few minutes and ends without an error message.
 
 ### Step 8. Prepare Elasticsearch and Kibana
 
