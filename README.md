@@ -240,6 +240,7 @@ Run the laptop check of Step 3 first. It finds the common causes.
 | Discover says "No results match your search criteria" | Widen the time range (Step 10, point 6), and check that the data view is "SODE logs". |
 | The setup tool says "the data view was NOT created" | Kibana was not ready. Wait until `docker compose ps` shows it healthy, then run Step 8 again. |
 | A tool says "Elasticsearch is short of memory" | Wait a minute and run the command again. Close other programs. |
+| A tool says a search is "too heavy for the lab", or reports a rule as STOPPED | That one rule needs more memory than the lab has for that dataset. Elasticsearch has restarted itself and your data is still there. Go on with the next rule, and note which rule it was. |
 | A port is "in use by another program" | Another program on your laptop uses port 9200 or 5601. Close it, or tell your instructor. |
 | The laptop is very slow while the lab runs | Close other programs, above all browser tabs. Stop the lab when you do not use it. |
 

@@ -30,7 +30,9 @@ services:
       # Fixed at 2, and with the 1 GB heap of ".env", so that every laptop
       # gives the same answers. Do not lower ES_HEAP below 1g.
       - node.processors=2
-      - ES_JAVA_OPTS=-Xms${ES_HEAP:-1g} -Xmx${ES_HEAP:-1g}
+      # The last option: if Elasticsearch ever runs out of memory it stops and is
+      # started again; it should not also write a 1 GB memory dump each time.
+      - ES_JAVA_OPTS=-Xms${ES_HEAP:-1g} -Xmx${ES_HEAP:-1g} -XX:-HeapDumpOnOutOfMemoryError
     volumes:
       - esdata:/usr/share/elasticsearch/data
     ports:

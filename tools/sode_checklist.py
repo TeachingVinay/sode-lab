@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-sode-checklist v0.5 - run a list of checks against the SODE lab data and
+sode-checklist v0.6 - run a list of checks against the SODE lab data and
 compare every result with the value that was expected.
 
 A check list is one YAML file. Each check is a query or a Sigma rule with
@@ -53,8 +53,11 @@ Usage (from the sode-lab folder):
 The report is also written next to the list: LIST.result.md and LIST.result.json
 
 When Elasticsearch answers that it is short of memory at that moment (HTTP
-429), the search is sent again after a short wait. The last lines say how
-often that happened; on a healthy lab it is "0" and the line is not printed.
+429), the search is sent again after a short wait. When one search makes
+Elasticsearch run out of memory and stop, the tool waits until Docker has
+started it again, reports that one search as STOPPED and goes on with the
+next. The last lines say how often each happened; on a healthy lab neither
+line is printed.
 """
 
 import argparse
@@ -72,11 +75,11 @@ from sigma.pipelines.elasticsearch.windows import ecs_windows
 from sigma.pipelines.elasticsearch.zeek import ecs_zeek_beats
 
 from sode_replay import NAMESPACE, Elastic, fail
-from sode_validate import Patient, explain, scope_for
+from sode_validate import Patient, explain, scope_for, search_path
 
-VERSION = "v0.5"
+VERSION = "v0.6"
 INDEX = "logs-*-%s" % NAMESPACE
-SEARCH = "/%s/_search?ignore_unavailable=true&allow_no_indices=true" % INDEX
+SEARCH = search_path(INDEX)
 SAMPLE_FIELDS = ["@timestamp", "host.name", "winlog.channel", "event.code", "event.dataset",
                  "process.name", "process.command_line", "labels.sode_dataset",
                  "labels.sode_original_time"]
@@ -306,10 +309,9 @@ class Runner:
                 body = {"size": 0, "track_total_hits": True,
                         "query": {"bool": {"must": [{"query_string": {
                             "query": query, "analyze_wildcard": True}}], "filter": filters}}}
-                try:
-                    status, result = self.es.call("POST", SEARCH, body, timeout=300)
-                except Exception as err:      # no answer in time, connection lost
-                    problem = "no answer: %s" % " ".join(str(err).split())[:200]
+                status, result = self.es.call("POST", SEARCH, body, timeout=300)
+                if status == Patient.STOPPED:
+                    problem = "STOPPED: " + Patient.STOPPED_TEXT
                     break
                 if status != 200:
                     problem = "HTTP %s: %s" % (status, explain(result))
@@ -657,6 +659,10 @@ def main():
     if es.repeats:
         print("  sent again    : %d searches (Elasticsearch was short of memory at that moment, HTTP 429)"
               % es.repeats)
+    if es.stops:
+        print("  stopped       : %d time(s) Elasticsearch ran out of memory on a search and was started again;"
+              % es.stops)
+        print("                  each such search is reported as refused, with the word STOPPED")
     print("  result        : %d checks: %d pass, %d differ, %d could not run"
           % (len(report), counts["PASS"], counts["DIFF"], counts["ERROR"]))
 
@@ -665,7 +671,7 @@ def main():
     try:
         with open(stem + ".result.json", "w", encoding="utf-8") as handle:
             json.dump({"list": args.list, "title": spec.get("title"), "run_at": version_line(when),
-                       "datasets": loaded, "summary": counts, "sent_again": es.repeats,
+                       "datasets": loaded, "summary": counts, "sent_again": es.repeats, "stopped": es.stops,
                        "checks": report},
                       handle, indent=1, ensure_ascii=False, default=str)
         with open(stem + ".result.md", "w", encoding="utf-8") as handle:

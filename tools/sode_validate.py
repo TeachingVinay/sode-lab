@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-sode-validate v0.3 - test a Sigma rule against the data loaded in the SODE lab.
+sode-validate v0.4 - test a Sigma rule against the data loaded in the SODE lab.
 
 What it does, in order:
   1. Reads one Sigma rule (a .yml file).
@@ -40,24 +40,73 @@ from sode_replay import NAMESPACE, Elastic, fail
 class Patient:
     """The connection to Elasticsearch, with patience.
 
-    Elasticsearch answers HTTP 429 when it is short of memory or too busy at
-    that moment ("try again shortly"). The request is then sent again after a
-    short wait, up to five times. Every other answer is passed on unchanged.
-    "repeats" counts how often a request had to be sent again."""
+    Two things can go wrong with a search that are not the fault of the rule:
+
+    - Elasticsearch answers HTTP 429: it is short of memory or too busy at
+      that moment ("try again shortly"). The request is then sent again after
+      a short wait, up to five times. "repeats" counts these.
+    - Elasticsearch stops answering altogether. In this lab that means one
+      search needed more memory than Elasticsearch has: it stops, and Docker
+      starts it again within a minute. The tool waits until it is back and
+      reports the search as STOPPED. It does not send that search again,
+      because it would stop Elasticsearch again. "stops" counts these.
+
+    Every other answer is passed on unchanged."""
 
     WAITS = (1, 2, 4, 8, 8)
+    STOPPED = 599                       # the status this class reports for the second case
+    STOPPED_TEXT = ("Elasticsearch ran out of memory on this search and was started again. "
+                    "The search is too heavy for the lab (usually: very many values looked "
+                    "for inside long text).")
 
     def __init__(self, es):
         self.es = es
         self.repeats = 0
+        self.stops = 0
 
     def call(self, method, path, body=None, **options):
         for wait in self.WAITS + (None,):
-            status, result = self.es.call(method, path, body, **options)
+            try:
+                status, result = self.es.call(method, path, body, **options)
+            except Exception:            # connection closed or refused, no answer in time
+                self.stops += 1
+                self.wait_until_back()
+                return self.STOPPED, {"error": {"reason": self.STOPPED_TEXT}}
             if status != 429 or wait is None:
                 return status, result
             self.repeats += 1
             time.sleep(wait)
+
+    def wait_until_back(self, limit=300):
+        """Wait until Elasticsearch answers again and has its data ready."""
+        print("        ... Elasticsearch stopped answering; waiting for it to come back", flush=True)
+        started = time.time()
+        while time.time() - started < limit:
+            time.sleep(5)
+            try:
+                status, health = self.es.call(
+                    "GET", "/_cluster/health?wait_for_status=yellow"
+                           "&wait_for_no_initializing_shards=true&timeout=20s", timeout=40)
+            except Exception:
+                continue
+            if status == 200 and not health.get("timed_out"):
+                print("        ... it is back after %d seconds" % (time.time() - started), flush=True)
+                return
+        fail("Elasticsearch did not come back within %d seconds. Check it with "
+             "\"docker compose ps\" and start it with \"docker compose up -d\"." % limit)
+
+
+def search_path(index):
+    """The search address. Elasticsearch is asked to search the lab's data
+    streams one after another instead of several at a time. A heavy search
+    then needs much less memory at its peak, which matters with the lab's
+    1 GB of working memory; the answers are the same. To see the difference,
+    set SODE_SHARDS_AT_ONCE to another number (0 = Elasticsearch's own choice)."""
+    path = "/%s/_search?ignore_unavailable=true&allow_no_indices=true" % index
+    at_once = os.environ.get("SODE_SHARDS_AT_ONCE", "1").strip()
+    if at_once.isdigit() and int(at_once) > 0:
+        path += "&max_concurrent_shard_requests=%d" % int(at_once)
+    return path
 
 
 def _clip(text, limit):
@@ -222,8 +271,9 @@ def main():
             "sort": [{"@timestamp": "asc"}],
             "query": {"bool": {"must": must, "filter": limits}},
         }
-        status, result = es.call(
-            "POST", "/%s/_search?ignore_unavailable=true&allow_no_indices=true" % index, body)
+        status, result = es.call("POST", search_path(index), body)
+        if status == Patient.STOPPED:
+            fail(Patient.STOPPED_TEXT + " Nothing is lost: the loaded data is still there.")
         if status == 429:
             fail("Elasticsearch is short of memory and did not accept the search, also after "
                  "five more tries. Wait a minute and run the command again. (%s)"
