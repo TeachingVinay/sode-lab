@@ -90,7 +90,7 @@ services:
       timeout: 10s
       retries: 60
 
-  # Lab tools (loader today, Sigma tooling later). Does not start with
+  # Lab tools (setup, loader, rule tester and rule checker). Does not start with
   # "docker compose up". Run on demand:  docker compose run --rm tools ...
   tools:
     build: ./tools

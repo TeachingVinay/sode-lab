@@ -296,9 +296,9 @@ Then do Steps 6, 8 and 9 again.
 |---|---|
 | `docker-compose.yml`, `.env.example` | the description of the lab's containers and its settings |
 | `check/` | the laptop check |
-| `tools/` | the lab tools: `sode_setup.py` (prepare), `sode_load.py` (fetch and load a dataset), `sode_validate.py` (test a rule), `sode_checklist.py` (run a list of checks), and the two they build on, `sode_fetch.py` and `sode_replay.py` |
+| `tools/` | the lab tools: `sode_setup.py` (prepare), `sode_load.py` (fetch and load a dataset), `sode_validate.py` (test a rule), `sode_checklist.py` (run a list of checks), `sode_rules.py` (check the public rule collection), `tag_data.py` (the lists of the rule checker), and the two that loading builds on, `sode_fetch.py` and `sode_replay.py` |
 | `rules/` | detection rules used in the first weeks |
-| `baseline/` | how the lab's own recording of an ordinary Windows machine was made |
+| `baseline/` | how the lab's own recording of an ordinary Windows machine was made (it has its own README) |
 | `datasets/` | appears when you load a dataset: the downloaded files |
 | `sigma/` | appears when you fetch the public rule collection (from Week 5) |
 
