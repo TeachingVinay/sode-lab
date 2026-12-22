@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-sode-setup v0.4 - prepare Elasticsearch and Kibana for the SODE lab data.
+sode-setup v0.5 - prepare Elasticsearch and Kibana for the SODE lab data.
 
 It does two things.
 
@@ -111,6 +111,7 @@ EXPECTED = [
     ("winlog.channel", "keyword"),
     ("winlog.event_data.Company", "keyword"),
     ("source.ip", "ip"),
+    ("destination.ip", "ip"),
     ("destination.port", "long"),
     ("labels.sode_original_time", None),    # None = shown, no fixed expectation
     ("winlog.logon.id", None),
