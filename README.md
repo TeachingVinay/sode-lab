@@ -132,15 +132,17 @@ The file `.env` holds the lab's passwords and memory settings. The passwords are
 docker compose up -d
 ```
 
-The first time, Docker downloads Elasticsearch and Kibana. This is the long wait: 10 to 30 minutes, depending on your connection.
+The first time, Docker downloads Elasticsearch and Kibana. This is the long wait: from a few minutes to half an hour, depending on your connection.
 
-When the command has finished, check the state:
+When the command has finished, the lab is still starting. Check its state with a second command:
 
 ```
 docker compose ps
 ```
 
-You should see two lines, `sode-elasticsearch` and `sode-kibana`, and both must say `(healthy)`. Kibana needs one to two minutes after the start. Repeat the command until both are healthy.
+You should see two lines, `sode-elasticsearch` and `sode-kibana`, and both must say `(healthy)`. Kibana needs one to two minutes after the start; until then its line says `(health: starting)`. Type `docker compose ps` again every half minute until both lines say `(healthy)`.
+
+Typing `docker compose up -d` again does no harm, but it does not tell you whether Kibana is ready: it only says `Running`.
 
 ### Step 7. Build the lab tools
 
@@ -173,7 +175,7 @@ docker compose run --rm tools python tools/sode_load.py lsass-comsvcs apt29-day1
 
 This downloads the recordings (about 14 MB), checks each file against a recorded fingerprint, and loads three datasets. The large one takes several minutes.
 
-Each dataset ends with a line "loaded". You should see these three, and no line that says `STOPPED`:
+The tool prints many lines, with many more numbers than the three below. Look only for the line "loaded" at the end of each dataset. You should see these three, and no line that says `STOPPED`:
 
 - `184 of 184` (dataset `lsass-comsvcs`)
 - `196081 of 196081` (dataset `apt29-day1-host`)
@@ -185,10 +187,10 @@ The last line is `sode-load: 3 dataset(s) loaded: lsass-comsvcs, apt29-day1-host
 
 1. Open http://localhost:5601 in your browser.
 2. Log in with the user name `elastic` and the password `sode-lab-elastic`.
-3. If Kibana shows a welcome page, choose "Explore on my own".
+3. Kibana opens on a page titled "Welcome home". If a box "Help us improve the Elastic Stack" is shown at the top, choose **Dismiss**.
 4. Open the menu (the three lines at the top left) and choose **Discover**.
 5. The data view at the top left must say **SODE logs**.
-6. Discover shows "No results" at first. That is expected: it looks at the last 15 minutes only. Click the time range at the top right and choose **Last 7 days**.
+6. Click the time range at the top right (it says "Last 15 minutes") and choose **Last 7 days**. Before you do this, Discover looks at the last 15 minutes only: right after loading it shows documents (the last minutes of the recordings), and from about ten minutes after loading it shows "No results". Both are expected.
 7. Type this query into the search bar and press Enter:
 
 ```
@@ -242,6 +244,7 @@ docker compose run --rm tools python tools/sode_validate.py sigma/rules/windows/
 | To | Command |
 |---|---|
 | see whether the lab is running | `docker compose ps` |
+| see how much memory the lab uses | `docker stats --no-stream sode-elasticsearch sode-kibana` |
 | start the lab | `docker compose up -d` |
 | stop the lab (your data stays) | `docker compose stop` |
 | see which datasets exist | `docker compose run --rm tools python tools/sode_load.py` |
