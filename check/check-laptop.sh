@@ -1,5 +1,5 @@
 #!/bin/bash
-# SODE lab: laptop check for macOS and Linux, v0.2
+# SODE lab: laptop check for macOS and Linux, v0.3
 #
 # Says whether this laptop can run the SODE lab, and what is still to do.
 # It only reads facts about the laptop. It changes nothing, installs nothing
@@ -45,9 +45,9 @@ KERNEL=$(uname -s 2>/dev/null)
 
 echo ""
 if [ "$KERNEL" = "Darwin" ]; then
-    echo "SODE lab: laptop check for macOS, v0.2"
+    echo "SODE lab: laptop check for macOS, v0.3"
 else
-    echo "SODE lab: laptop check for Linux, v0.2"
+    echo "SODE lab: laptop check for Linux, v0.3"
 fi
 echo "(This check only reads. It changes nothing on your laptop.)"
 echo ""
@@ -120,11 +120,24 @@ else
 fi
 
 # --- 4. Disk ---------------------------------------------------------------
+# Before the installation the disk must hold Docker and the lab (about 15 GB).
+# Once the lab is installed, those programs are on the disk already, and only
+# room for more data is needed.
+LAB_INSTALLED=no
+if have docker && docker ps -a --format '{{.Names}}' 2>/dev/null | grep -q 'sode-elasticsearch'; then
+    LAB_INSTALLED=yes
+fi
 FREE_KB=$(df -k "$HOME" 2>/dev/null | awk 'NR==2 {print $4}')
 case "$FREE_KB" in ''|*[!0-9]*) FREE_KB=0 ;; esac
 FREE_GB=$((FREE_KB / 1048576))
 if [ "$FREE_KB" -eq 0 ]; then
     say WARN "Disk space" "could not be read" ""
+elif [ "$LAB_INSTALLED" = "yes" ] && [ "$FREE_GB" -lt 2 ]; then
+    say FAIL "Disk space" "$FREE_GB GB free" "The lab is installed, but the disk is almost full. Free some space."
+elif [ "$LAB_INSTALLED" = "yes" ] && [ "$FREE_GB" -lt 5 ]; then
+    say WARN "Disk space" "$FREE_GB GB free" "The lab is installed. Keep about 5 GB free for the later datasets."
+elif [ "$LAB_INSTALLED" = "yes" ]; then
+    say OK "Disk space" "$FREE_GB GB free (the lab is installed already)" ""
 elif [ "$FREE_GB" -lt 15 ]; then
     say FAIL "Disk space" "$FREE_GB GB free" "Docker Desktop and the lab need about 15 GB. Free some space first."
 elif [ "$FREE_GB" -lt 20 ]; then

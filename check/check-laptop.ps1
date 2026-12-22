@@ -1,4 +1,4 @@
-# SODE lab: laptop check for Windows, v0.2
+# SODE lab: laptop check for Windows, v0.3
 #
 # Says whether this laptop can run the SODE lab, and what is still to do.
 # It only reads facts about the laptop. It changes nothing, installs nothing
@@ -68,7 +68,7 @@ function Test-Reach([string]$HostName) {
 }
 
 Write-Host ''
-Write-Host 'SODE lab: laptop check for Windows, v0.2'
+Write-Host 'SODE lab: laptop check for Windows, v0.3'
 Write-Host '(This check only reads. It changes nothing on your laptop.)'
 Write-Host ''
 
@@ -140,6 +140,12 @@ if ($bytes) {
 }
 
 # --- 4. Disk ---------------------------------------------------------------
+# Before the installation the disk must hold Docker and the lab (about 15 GB).
+# Once the lab is installed, those programs are on the disk already, and only
+# room for more data is needed.
+$labInstalled = $false
+$allNames = Run-Quiet 'docker' @('ps', '-a', '--format', '{{.Names}}')
+if ($allNames -and ($allNames -match 'sode-elasticsearch')) { $labInstalled = $true }
 $driveLetter = $env:SystemDrive
 if ($env:LOCALAPPDATA -and $env:LOCALAPPDATA.Length -ge 2) { $driveLetter = $env:LOCALAPPDATA.Substring(0, 2) }
 $disk = $null
@@ -147,7 +153,13 @@ try { $disk = Get-CimInstance Win32_LogicalDisk -Filter ("DeviceID='" + $driveLe
 if ($disk -and $disk.FreeSpace) {
     $freeGb = [math]::Round($disk.FreeSpace / 1GB, 1)
     $text = '' + $freeGb + ' GB free on drive ' + $driveLetter
-    if ($freeGb -lt 15) {
+    if ($labInstalled -and $freeGb -lt 2) {
+        Say 'FAIL' 'Disk space' $text 'The lab is installed, but the disk is almost full. Free some space.'
+    } elseif ($labInstalled -and $freeGb -lt 5) {
+        Say 'WARN' 'Disk space' $text 'The lab is installed. Keep about 5 GB free for the later datasets.'
+    } elseif ($labInstalled) {
+        Say 'OK' 'Disk space' ($text + ' (the lab is installed already)') ''
+    } elseif ($freeGb -lt 15) {
         Say 'FAIL' 'Disk space' $text 'Docker Desktop and the lab need about 15 GB. Free some space first.'
     } elseif ($freeGb -lt 20) {
         Say 'WARN' 'Disk space' $text 'Enough to start. 20 GB free or more leaves room for the later datasets.'

@@ -22,6 +22,8 @@ You also need the right to install programs on the laptop, and an internet conne
 
 With 8 GB the lab works, but close other programs while you use it.
 
+If your laptop cannot meet the minimum, see [If your laptop cannot run the lab](#if-your-laptop-cannot-run-the-lab).
+
 Step 3 below checks all of this for you.
 
 ## Setup
@@ -257,6 +259,38 @@ docker compose run --rm tools python tools/sode_validate.py sigma/rules/windows/
 - The lab starts again by itself when Docker Desktop starts, unless you stopped it with `docker compose stop`.
 - The lab uses about 2.5 GB of memory while it runs. On a laptop with 8 GB, stop it when you are not using it.
 - Start Docker Desktop first if a command says it cannot connect to Docker.
+
+## If your laptop cannot run the lab
+
+GitHub Codespaces gives you a computer on the internet that has Git and Docker on it already. You use it through your browser, and the lab runs in it as it does on a laptop. Use it only if your own laptop cannot run the lab: it needs an internet connection all the time, and free use is limited.
+
+A personal GitHub account includes 120 "core hours" of Codespaces a month free of charge. The lab runs on the smallest machine (2 processors, 8 GB of memory), which uses 2 core hours for every hour it runs: that is 60 hours a month. GitHub sets these amounts and may change them.
+
+### Setup in a codespace
+
+1. Sign in to GitHub. If you have no account, create a free one first.
+2. Open https://github.com/TeachingVinay/sode-lab in your browser. Choose the green button **Code**, then the tab **Codespaces**, then **Create codespace on main**.
+3. Wait until a terminal appears in the lower part of the page. It is in the lab folder already, and Git and Docker are installed. So Steps 1, 2 and 4 of the Setup above are done.
+4. Do Step 3 (the laptop check), then Steps 5 to 9, as they are written above. Where a step gives a Windows command and a Mac command, use the Mac command. The laptop check marks Processor and Memory with `WARN` in a codespace; that is expected.
+5. In Step 10 only the first point is different, because a codespace has no `localhost` address for your browser. Open the tab **Ports**, which is next to the tab of the terminal. Port 5601 is listed there. Choose the globe icon in its line ("Open in Browser"). Kibana opens in a new browser tab. Then go on with the second point of Step 10: log in.
+6. Do Step 11 as it is written above.
+
+In a test this took about 20 minutes.
+
+### Every time you use the codespace
+
+- A codespace stops by itself after 30 minutes without activity. To stop it yourself, open https://github.com/codespaces, choose the three dots beside the codespace, then **Stop codespace**. A stopped codespace uses no core hours.
+- To use it again, open https://github.com/codespaces, choose the three dots beside the codespace, then **Open in browser**. If the page still says that the codespace is stopping, wait a minute and reload the page.
+- In a codespace the lab does **not** start again by itself. After you have opened the codespace, start it:
+
+```
+docker compose up -d
+```
+
+Then repeat `docker compose ps` until both lines say `(healthy)`, about two minutes. The data you loaded is still there.
+
+- A codespace that is not used for 30 days is deleted, together with the data loaded into it. Then do the setup in a new codespace.
+- Keep one codespace only. Each one also uses part of a free storage allowance for as long as it exists.
 
 ## If something goes wrong
 
