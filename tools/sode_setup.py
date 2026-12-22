@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-sode-setup v0.3 - prepare Elasticsearch and Kibana for the SODE lab data.
+sode-setup v0.4 - prepare Elasticsearch and Kibana for the SODE lab data.
 
 It does two things.
 
@@ -144,9 +144,11 @@ class Kibana:
         token = base64.b64encode((user + ":" + password).encode()).decode()
         self.auth = "Basic " + token
 
-    def call(self, method, path, body=None, timeout=30):
+    def call(self, method, path, body=None, timeout=30, version=None):
         data = None
         headers = {"Authorization": self.auth, "kbn-xsrf": "true"}
+        if version:
+            headers["elastic-api-version"] = version
         if body is not None:
             data = json.dumps(body).encode()
             headers["Content-Type"] = "application/json"
@@ -288,6 +290,23 @@ def show_view(kb):
                  ", the default data view" if is_default else ", not the default data view"))
 
 
+def show_usage(kb):
+    """Whether Kibana reports usage figures to Elastic ("usage collection",
+    also called telemetry). Kibana does so unless it is told not to; the lab
+    tells it not to, in docker-compose.yml. This line shows what Kibana itself
+    says is in effect."""
+    status, result = kb.call("GET", "/api/telemetry/v2/config", version="2023-10-31")
+    if status != 200 or "optIn" not in result:
+        return                                           # not answered: say nothing
+    if result.get("optIn"):
+        print("  Kibana usage reports   : ON. Kibana sends usage figures to Elastic. To turn this off,")
+        print("    get the newest kit (git pull) and run \"docker compose up -d\".")
+    elif result.get("allowChangingOptInStatus") is False:
+        print("  Kibana usage reports   : off (Kibana sends no usage figures to Elastic)")
+    else:
+        print("  Kibana usage reports   : off, but they can be turned on in Kibana's settings")
+
+
 def show_status(es, kb):
     template = current_template(es)
     print("")
@@ -304,6 +323,7 @@ def show_status(es, kb):
     total = count.get("count", 0) if status == 200 else 0
     print("  lab data streams       : %d, holding %d events" % (len(streams), total))
     show_view(kb)
+    show_usage(kb)
     show_memory(es, kb)
     if not streams:
         return

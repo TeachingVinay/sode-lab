@@ -164,6 +164,7 @@ You should see, among the lines:
 
 - `template logs@custom installed`
 - `data view "SODE logs" (logs-*-sode) created`
+- on the line "Kibana usage reports": `off` (Kibana would otherwise report usage figures to Elastic; the lab turns that off)
 - on the line "Elasticsearch memory": `working memory (heap) 1,024 MB, container limit 2,048 MB`
 - on the line "Elasticsearch queries": `2 processors in use; a query may hold up to 16,384 conditions`
 
@@ -187,7 +188,7 @@ The last line is `sode-load: 3 dataset(s) loaded: lsass-comsvcs, apt29-day1-host
 
 1. Open http://localhost:5601 in your browser.
 2. Log in with the user name `elastic` and the password `sode-lab-elastic`.
-3. Kibana opens on a page titled "Welcome home". If a box "Help us improve the Elastic Stack" is shown at the top, choose **Dismiss**.
+3. Kibana opens on a page titled "Welcome home". You do not need to choose anything on it.
 4. Open the menu (the three lines at the top left) and choose **Discover**.
 5. The data view at the top left must say **SODE logs**.
 6. Click the time range at the top right (it says "Last 15 minutes") and choose **Last 7 days**. Before you do this, Discover looks at the last 15 minutes only: right after loading it shows documents (the last minutes of the recordings), and from about ten minutes after loading it shows "No results". Both are expected.

@@ -74,6 +74,12 @@ services:
       - XPACK_SECURITY_ENCRYPTIONKEY=${KIBANA_ENCRYPTION_KEY}
       - XPACK_ENCRYPTEDSAVEDOBJECTS_ENCRYPTIONKEY=${KIBANA_ENCRYPTION_KEY}
       - XPACK_REPORTING_ENCRYPTIONKEY=${KIBANA_ENCRYPTION_KEY}
+      # Kibana reports usage figures to Elastic unless it is told not to
+      # ("usage collection", also called telemetry). The lab turns this off, and
+      # the second line keeps it off: it cannot be turned on in Kibana's settings.
+      # "sode_setup.py" shows what is in effect, on the line "Kibana usage reports".
+      - TELEMETRY_OPTIN=false
+      - TELEMETRY_ALLOWCHANGINGOPTINSTATUS=false
     volumes:
       - kibanadata:/usr/share/kibana/data
     ports:
