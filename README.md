@@ -18,7 +18,7 @@ Everything runs on your laptop and stays there. You work with recordings only: n
 | Windows | Windows 10 version 22H2, or Windows 11 version 23H2 or later | |
 | Mac | macOS 15 or later, Apple silicon or Intel | |
 
-You also need the right to install programs on the laptop, and an internet connection for the setup (several gigabytes are downloaded once).
+You also need the right to install programs on the laptop, and an internet connection for the setup (about 2 GB are downloaded once).
 
 With 8 GB the lab works, but close other programs while you use it.
 
@@ -132,7 +132,7 @@ The file `.env` holds the lab's passwords and memory settings. The passwords are
 docker compose up -d
 ```
 
-The first time, Docker downloads Elasticsearch and Kibana. This is the long wait: from a few minutes to half an hour, depending on your connection.
+The first time, Docker downloads Elasticsearch and Kibana (about 1.5 GB). This is the long wait: from a few minutes to half an hour, depending on your connection.
 
 When the command has finished, the lab is still starting. Check its state with a second command:
 
@@ -310,4 +310,4 @@ docker compose run --rm tools python tools/sode_validate.py --help
 
 ## Where the data comes from
 
-The recordings are public datasets of the [OTRF Security Datasets](https://github.com/OTRF/Security-Datasets) project (MIT licence), fetched at one fixed version so that everyone has identical data. One dataset, `workstation-baseline`, is the lab's own recording of an ordinary Windows 11 machine on which nothing was attacked; the folder `baseline/` shows how it was made. Detection rules in `rules/` that come from the [SigmaHQ](https://github.com/SigmaHQ/sigma) rule collection keep their original licence and authors.
+The recordings are public datasets of the [OTRF Security Datasets](https://github.com/OTRF/Security-Datasets) project (MIT licence), fetched at one fixed version so that everyone has identical data. One dataset, `workstation-baseline`, is the lab's own recording of an ordinary Windows 11 machine on which nothing was attacked; the folder `baseline/` shows how it was made. Detection rules in `rules/` that come from the [SigmaHQ](https://github.com/SigmaHQ/sigma) rule collection are unchanged: each names its authors, and they stay under SigmaHQ's licence, the [Detection Rule License 1.1](https://github.com/SigmaHQ/sigma/blob/master/LICENSE.Detection.Rules.md).

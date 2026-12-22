@@ -24,7 +24,7 @@ The files are here so that you can see how a recording like this is made, and ch
 ## What is in the recording
 
 - 179,623 events on one machine: Sysmon 149,696, Security 27,260, PowerShell/Operational 1,534, Windows PowerShell 1,133.
-- From 8 December 2026 10:12 UTC to 18 December 2026 07:19 UTC, with one gap of about 24 hours in which the host laptop was switched off.
+- From 8 December 2026 10:12 UTC to 18 December 2026 07:19 UTC, with one gap of about 24 hours in which the host laptop was switched off (see "A clock that ran late" below).
 
 ## What is not in the recording
 
@@ -35,6 +35,19 @@ A count of 0 on this dataset can mean "nothing happened" or "this was not record
 - Sysmon event 7 (image loaded): the configuration does not record it.
 - The two PowerShell logs outside 10 December 07:12 to 09:41 UTC (see below).
 - The rendered message text of each event: an `.evtx` export does not carry it.
+
+## A clock that ran late
+
+The host laptop was switched off for a day, and the virtual machine stood still with it, from 9 December 04:32:16 to 10 December 05:12:48 UTC. Windows then set its clock forward; the Security log records that as event 4616. Two after-effects are in the recording, and the dataset keeps them as they were recorded:
+
+- For about five minutes after the machine resumed, its clock moved between the old time and the new one. Some records of those minutes are dated 9 December 04:32 to 04:37.
+- Until the machine restarted at 10 December 09:30 UTC, Sysmon's network records (event 3) and DNS records (event 22) kept the old clock: they are dated 24 hours, 40 minutes and 32 seconds too early. Process, file and registry records of the same hours carry the right time.
+
+In all, 1,797 records carry a time at which the machine was not running, and 1,400 of them are network and DNS records.
+
+One example. On 10 December at 06:21:07 UTC `curl.exe` starts and downloads a script from GitHub. The DNS query and the network connection of that download are in the log right after it, dated 9 December 05:40:35. Sorted by time, the connection appears a day before the program that made it. Sorted by record number (`winlog.record_id`), they are next to each other.
+
+Both administration sessions fall into those hours. When the time of a record and its place in the log disagree, the place in the log is the better witness.
 
 ## The exporter that damaged its own recording
 
