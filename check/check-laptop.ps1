@@ -1,4 +1,4 @@
-# SODE lab: laptop check for Windows, v0.3
+# SODE lab: laptop check for Windows, v0.4
 #
 # Says whether this laptop can run the SODE lab, and what is still to do.
 # It only reads facts about the laptop. It changes nothing, installs nothing
@@ -68,7 +68,7 @@ function Test-Reach([string]$HostName) {
 }
 
 Write-Host ''
-Write-Host 'SODE lab: laptop check for Windows, v0.3'
+Write-Host 'SODE lab: laptop check for Windows, v0.4'
 Write-Host '(This check only reads. It changes nothing on your laptop.)'
 Write-Host ''
 
@@ -180,7 +180,7 @@ if ($hypervisor) {
 } elseif ($firmware) {
     Say 'OK' 'Virtualisation' 'switched on in the firmware' ''
 } else {
-    Say 'FAIL' 'Virtualisation' 'appears to be switched off' 'Docker needs it. Switch it on in the firmware settings (BIOS/UEFI) of your laptop: search for your laptop model and "enable virtualization".'
+    Say 'FAIL' 'Virtualisation' 'appears to be switched off' 'Docker needs it. It is switched on once, in the firmware settings (BIOS/UEFI) of your laptop. The setup guide says how, in the section "If the check says virtualisation is switched off".'
 }
 
 # --- 6. Git ----------------------------------------------------------------
@@ -201,7 +201,7 @@ if (-not $dockerFound) {
     if (Test-Path $wslPath) {
         Say 'OK' 'WSL 2' 'installed (Docker Desktop uses it)' ''
     } else {
-        Say 'TODO' 'WSL 2' 'not found' 'Docker Desktop needs it. Its installer offers to set it up; if it asks, accept.'
+        Say 'TODO' 'WSL 2' 'not found' 'Docker Desktop needs it. If Docker Desktop says "Virtual Machine Platform is not enabled" or "WSL not installed" when you start it, do point 2 of Step 4 in the setup guide: two commands in an administrator window, then a restart.'
     }
 } else {
     $client = Run-Quiet 'docker' @('--version')
@@ -213,7 +213,7 @@ if (-not $dockerFound) {
         if ($pieces.Count -lt 3 -or -not $pieces[2]) { $engine = $null }
     }
     if (-not $engine) {
-        Say 'TODO' 'Docker Desktop' ('installed (' + $client + ') but not running') 'Start Docker Desktop, wait until it says "Engine running", run this check again.'
+        Say 'TODO' 'Docker Desktop' ('installed (' + $client + ') but not running') 'Start Docker Desktop, wait until it says "Engine running", run this check again. If it says "Virtual Machine Platform is not enabled" or "WSL not installed" instead, do point 2 of Step 4 in the setup guide.'
     } else {
         $parts = $engine.Split('|')
         $dockerCpus = 0

@@ -1,5 +1,5 @@
 #!/bin/bash
-# SODE lab: laptop check for macOS and Linux, v0.3
+# SODE lab: laptop check for macOS and Linux, v0.4
 #
 # Says whether this laptop can run the SODE lab, and what is still to do.
 # It only reads facts about the laptop. It changes nothing, installs nothing
@@ -45,9 +45,9 @@ KERNEL=$(uname -s 2>/dev/null)
 
 echo ""
 if [ "$KERNEL" = "Darwin" ]; then
-    echo "SODE lab: laptop check for macOS, v0.3"
+    echo "SODE lab: laptop check for macOS, v0.4"
 else
-    echo "SODE lab: laptop check for Linux, v0.3"
+    echo "SODE lab: laptop check for Linux, v0.4"
 fi
 echo "(This check only reads. It changes nothing on your laptop.)"
 echo ""
