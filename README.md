@@ -30,9 +30,11 @@ Step 3 below checks all of this for you.
 
 You do this once. Allow about an hour; most of it is waiting for downloads.
 
-Type each command into a terminal and press Enter. On Windows the terminal is **PowerShell** (press the Windows key, type `powershell`, press Enter). On a Mac it is **Terminal** (in Applications, Utilities).
+Type each command into a terminal and press Enter. On Windows the terminal is **PowerShell** (press the Windows key, type `powershell`, press Enter). Open it the normal way, not with "Run as administrator"; Step 4 says when an administrator window is needed. On a Mac the terminal is **Terminal** (in Applications, Utilities).
 
 After each step, compare what you see with "You should see". If it differs, stop and look at [If something goes wrong](#if-something-goes-wrong).
+
+**SC4018, Week 1:** do Steps 1 to 6 before your Week 1 tutorial. You may also do Steps 7 to 9. The tutorial does Steps 7 to 11 with you.
 
 ### Step 1. Install Git
 
@@ -88,7 +90,7 @@ bash check/check-laptop.sh
 
 You should see a list of lines marked `OK`, and two or three marked `TODO`: Docker is not installed yet, and the settings file does not exist yet. Both come in the next steps.
 
-- A line marked `FAIL` must be solved before you go on. The line says how.
+- A line marked `FAIL` must be solved before you go on. The line says how. If the line is about virtualisation, see [If the check says virtualisation is switched off](#if-the-check-says-virtualisation-is-switched-off).
 - A line marked `WARN` is worth reading, but you can go on.
 
 ### Step 4. Install Docker Desktop
@@ -103,12 +105,28 @@ winget install -e --id Docker.DockerDesktop
 
 Mac: download Docker Desktop from https://www.docker.com/products/docker-desktop/ (choose "Apple silicon" or "Intel chip" to match your Mac), open the downloaded file and drag Docker to Applications.
 
+On Windows this downloads about 600 MB, and a window asks for permission to install: allow it.
+
 Then:
 
-1. Restart the laptop if the installer asks for it.
-2. Start **Docker Desktop**. Accept the service agreement. You do not need to sign in or create an account: choose "Continue without signing in" or "Skip".
+1. Start **Docker Desktop**. Accept the service agreement. You do not need to sign in or create an account: choose "Continue without signing in" or "Skip".
+2. **Windows only.** If Docker Desktop says "Virtual Machine Platform is not enabled" or "WSL not installed", Windows lacks two parts that Docker needs. Do this once:
+   - Press the Windows key, type `powershell`, and choose **Run as administrator**.
+   - Type the two commands below, one after the other.
+   - Restart Windows, then start Docker Desktop again.
+   - Close the administrator window. Every other command in this guide is typed in a normal terminal.
 3. Wait until Docker Desktop says **Engine running** (bottom left of its window).
 4. Open a **new** terminal, go into the folder (`cd sode-lab`) and run the check of Step 3 again.
+
+The two commands for point 2 (Windows, administrator window):
+
+```powershell
+wsl --install
+```
+
+```powershell
+Enable-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform
+```
 
 You should see Docker lines marked `OK` now, and only the settings file still marked `TODO`.
 
@@ -146,13 +164,17 @@ You should see two lines, `sode-elasticsearch` and `sode-kibana`, and both must 
 
 Typing `docker compose up -d` again does no harm, but it does not tell you whether Kibana is ready: it only says `Running`.
 
+Now run the check of Step 3 once more. Your laptop is ready for the next steps when the last line of the check says `Result: READY` or `Result: READY, with N warning(s)`, **and** `docker compose ps` shows both lines as `(healthy)`. The check alone is not enough: it can say READY before this step is done.
+
 ### Step 7. Build the lab tools
 
 ```
 docker compose build tools
 ```
 
-This builds a small container with Python and the Sigma rule tools. It also downloads the list of attack techniques that the rule checker uses (about 55 MB). It takes a few minutes and ends without an error message.
+This builds a small container with Python and the Sigma rule tools. It also downloads the list of attack techniques that the rule checker uses. In all it downloads about 100 MB. It takes from under a minute to a few minutes, depending on your connection, and ends without an error message.
+
+If your connection was poor during this step, check afterwards that the lists are complete: see "check the lists of the rule checker" in [Every time you use the lab](#every-time-you-use-the-lab).
 
 ### Step 8. Prepare Elasticsearch and Kibana
 
@@ -193,16 +215,16 @@ The last line is `sode-load: 3 dataset(s) loaded: lsass-comsvcs, apt29-day1-host
 3. Kibana opens on a page titled "Welcome home". You do not need to choose anything on it.
 4. Open the menu (the three lines at the top left) and choose **Discover**.
 5. The data view at the top left must say **SODE logs**.
-6. Click the time range at the top right (it says "Last 15 minutes") and choose **Last 7 days**. Before you do this, Discover looks at the last 15 minutes only: right after loading it shows documents (the last minutes of the recordings), and from about ten minutes after loading it shows "No results". Both are expected.
+6. Click the time range at the top right (it says "Last 15 minutes") and choose **Last 1 year**. Kibana then shows it as "Last 1 year (rounded)". Before you do this, Discover looks at the last 15 minutes only: right after loading it shows documents (the last minutes of the recordings), and from about ten minutes after loading it shows "No results". Both are expected.
 7. Type this query into the search bar and press Enter:
 
 ```
 process.name : "PSEXESVC.exe" and event.code : "1"
 ```
 
-You should see **4** documents.
+You should see the tab above the table read **Documents (4)**. Each of the four rows names `host.name NASHUA.dmevals.local`.
 
-A recording is loaded as if it had ended five minutes before you loaded it. So "Last 7 days" works in the week after loading. Later, choose a longer time range.
+A recording is loaded as if it had ended five minutes before you loaded it. With "Last 1 year" the recordings stay in view for the whole semester. The date at the left of each row is your own load day; the time of the event itself is in the field `labels.sode_original_time`.
 
 ### Step 11. Test a detection rule
 
@@ -247,6 +269,7 @@ docker compose run --rm tools python tools/sode_validate.py sigma/rules/windows/
 | To | Command |
 |---|---|
 | see whether the lab is running | `docker compose ps` |
+| open Kibana | in your browser: `http://localhost:5601`, user name `elastic`, password `sode-lab-elastic`; then the menu, **Discover**, data view **SODE logs**, time range **Last 1 year** |
 | see how much memory the lab uses | `docker stats --no-stream sode-elasticsearch sode-kibana` |
 | start the lab | `docker compose up -d` |
 | stop the lab (your data stays) | `docker compose stop` |
@@ -256,7 +279,8 @@ docker compose run --rm tools python tools/sode_validate.py sigma/rules/windows/
 | check the lists of the rule checker | `docker compose run --rm tools python tools/tag_data.py` |
 | get the newest version of this kit | `git pull` |
 
-- The lab starts again by itself when Docker Desktop starts, unless you stopped it with `docker compose stop`.
+- The lab starts again by itself when Docker Desktop starts, unless you stopped it with `docker compose stop`. It is healthy one to two minutes later.
+- After a restart of the laptop, Docker Desktop may not start by itself. Start it first.
 - The lab uses about 2.5 GB of memory while it runs. On a laptop with 8 GB, stop it when you are not using it.
 - Start Docker Desktop first if a command says it cannot connect to Docker.
 
@@ -299,7 +323,11 @@ Run the laptop check of Step 3 first. It finds the common causes.
 | What you see | What to do |
 |---|---|
 | `docker` or `git` "is not recognized" or "command not found" | Close the terminal and open a new one. If it stays, the program is not installed: go back to Step 1 or Step 4. |
-| "error during connect" or "Cannot connect to the Docker daemon" | Docker Desktop is not running. Start it and wait for "Engine running". |
+| "error during connect", "Cannot connect to the Docker daemon" or "failed to connect to the docker API" | Docker Desktop is not running. Start it and wait for "Engine running". |
+| The laptop check says "Virtualisation: appears to be switched off" | See [If the check says virtualisation is switched off](#if-the-check-says-virtualisation-is-switched-off). |
+| Docker Desktop says "Virtual Machine Platform is not enabled" or "WSL not installed" | Windows lacks two parts that Docker needs. Do point 2 of Step 4. |
+| Step 7 stops with `toomanyrequests` | Your network shares one address with many users, and that address has used up its downloads from Docker Hub for now. Try again an hour later, or use another network (for example a phone hotspot), or sign in to Docker Desktop with a free account. |
+| A command waits at `Container sode-elasticsearch Waiting` | Nothing is wrong: the command waits until Elasticsearch is healthy. Close other programs. On a laptop with 8 GB this can take up to ten minutes at the first start. |
 | "no configuration file provided" | You are not in the lab folder. Type `cd sode-lab` first. |
 | A warning that a variable such as `ELASTIC_PASSWORD` is not set | The file `.env` is missing. Do Step 5. |
 | `sode-kibana` does not become healthy | Wait three minutes. Then run `docker compose logs --tail 30 kibana` and send the output to your instructor. |
@@ -313,6 +341,25 @@ Run the laptop check of Step 3 first. It finds the common causes.
 | The laptop is very slow while the lab runs | Close other programs, above all browser tabs. Stop the lab when you do not use it. |
 
 When you ask for help, send the full output of the laptop check and of the command that failed. A photo of the screen is harder to read than copied text.
+
+### If the check says virtualisation is switched off
+
+Docker needs a function of the processor called virtualisation. On some Windows laptops, often business models, it is switched off in the firmware settings of the laptop (also called BIOS or UEFI). Windows cannot switch it on for you. You do it once, during a restart. Allow ten to fifteen minutes. A Mac has no such setting.
+
+1. Confirm it. In PowerShell, type the command below. If the line it prints ends in `No`, go on.
+
+   ```powershell
+   systeminfo | findstr /C:"Virtualization Enabled In Firmware"
+   ```
+
+2. If your disk is encrypted with BitLocker, find your recovery key first: on some laptops Windows asks for it once after a change in the firmware settings. To see whether BitLocker is on, press the Windows key and type `BitLocker`. Your key is listed in your Microsoft account, under your devices.
+3. Open **Settings**, then **System**, then **Recovery**. Beside **Advanced startup**, choose **Restart now**.
+4. On the blue screen choose **Troubleshoot**, then **Advanced options**, then **UEFI Firmware Settings**, then **Restart**.
+5. Find the virtualisation setting and switch it on. Its name and place depend on the maker of the laptop. On a Lenovo ThinkPad it is under **Security**, **Virtualization**, "Intel Virtualization Technology". Other names are "Intel VT-x", "Virtualization Technology" and, on AMD processors, "SVM Mode"; the setting is often under Security, Advanced or CPU Configuration.
+6. Save and leave the settings (often the key **F10**). Windows starts.
+7. Run the check of Step 3 again. The virtualisation line now says `OK`.
+
+If you cannot find the setting, send your instructor the make and model of the laptop together with the output of the check.
 
 ### Starting again from nothing
 
